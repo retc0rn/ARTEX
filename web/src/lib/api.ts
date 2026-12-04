@@ -348,6 +348,7 @@ export const api = {
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     projectId?: number; // WS4 engagement project; omitted = unassigned
+    assessmentType?: string; // WS5 engagement kind; omitted = webapp
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -366,12 +367,14 @@ export const api = {
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       project_id: input.projectId ?? null, // WS4 engagement project; null = unassigned
+      assessment_type: input.assessmentType ?? "", // WS5 engagement kind; "" = webapp
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
   setTaskReviewerMode: (id: string, reviewerMode: string) => patch<Task>(`/tasks/${id}`, { reviewer_mode: reviewerMode }),
   setTaskExecProfile: (id: string, execProfileId: number) => patch<Task>(`/tasks/${id}`, { exec_profile_id: execProfileId }),
+  setTaskAssessmentType: (id: string, assessmentType: string) => patch<Task>(`/tasks/${id}`, { assessment_type: assessmentType }),
   // WS3 execution profiles (SSH targets agents can be routed to).
   execProfiles: () => get<{ profiles: ExecProfile[] }>("/exec-profiles").then((r) => arr(r.profiles)),
   createExecProfile: (input: ExecProfileInput) => post<ExecProfile>("/exec-profiles", input),
@@ -392,6 +395,14 @@ export const api = {
   // workspace directory and refuses while the task is running or paused.
   moveTaskProject: (id: string, projectId: number | null) =>
     post<Task>(`/tasks/${encodeURIComponent(id)}/project`, { project_id: projectId }),
+  // WS5 per-type exec-profile bindings of a project (assessment_type → exec_profile_id).
+  projectTypeProfiles: (id: number) =>
+    get<{ type_profiles: Record<string, number> }>(`/projects/${id}/type-profiles`).then((r) => r.type_profiles ?? {}),
+  // execProfileId = 0 removes the binding. Returns the full updated map.
+  setProjectTypeProfile: (id: number, assessmentType: string, execProfileId: number) =>
+    put<{ type_profiles: Record<string, number> }>(`/projects/${id}/type-profiles/${assessmentType}`, {
+      exec_profile_id: execProfileId,
+    }).then((r) => r.type_profiles ?? {}),
   execRouteRules: () => get<{ rules: ExecRouteRule[] }>("/exec-route-rules").then((r) => arr(r.rules)),
   putExecRouteRule: (argvPrefix: string, profileId: number) =>
     put<{ rules: ExecRouteRule[] }>("/exec-route-rules", { argv_prefix: argvPrefix, profile_id: profileId }).then((r) =>

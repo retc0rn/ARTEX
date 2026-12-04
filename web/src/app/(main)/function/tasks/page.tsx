@@ -135,6 +135,7 @@ import type {
   DeleteTaskResult,
   LLMProfile,
   ProjectWithStats,
+  AssessmentType,
   Task,
   TaskArchive,
   TaskArchiveState,
@@ -142,6 +143,7 @@ import type {
   TaskCredentialInput,
   TaskStatus,
 } from "@/lib/types";
+import { ASSESSMENT_TYPES, ASSESSMENT_TYPE_LABELS } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 import { useActiveProject, useActiveProjectID } from "@/stores/project/project-store";
@@ -3243,6 +3245,9 @@ function CreateTaskSheet({
   // company scope and exec profile when those are left unset.
   const activeProjectID = useActiveProjectID();
   const [projectID, setProjectID] = React.useState<number | null>(activeProjectID);
+  // WS5: the engagement kind; drives goal-decomposition guidance, the
+  // reviewer default and the project's per-type exec profile binding.
+  const [assessmentType, setAssessmentType] = React.useState<AssessmentType>("webapp");
   const [llmProfileIDs, setLLMProfileIDs] = React.useState<string[]>([]);
   const [llmRotate, setLLMRotate] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
@@ -3328,6 +3333,7 @@ function CreateTaskSheet({
         coverageEnabled,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         projectId: projectID ?? undefined,
+        assessmentType,
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3349,6 +3355,7 @@ function CreateTaskSheet({
       setSourceTaskIDs([]);
       setCompanyIDs([]);
       setProjectID(activeProjectID);
+      setAssessmentType("webapp");
       setLLMProfileIDs([]);
       setLLMRotate(false);
       setTimeoutMin("");
@@ -3518,6 +3525,25 @@ function CreateTaskSheet({
               <FieldDescription>
                 {t(
                   "Groups the task into an engagement: it inherits the project's company scope and default execution profile when left unset, and its workspace nests under data/projects/<client>/<project>/.",
+                )}
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="task-assessment-type">{t("Assessment type")}</FieldLabel>
+              <NativeSelect
+                id="task-assessment-type"
+                value={assessmentType}
+                onChange={(e) => setAssessmentType(e.target.value as AssessmentType)}
+              >
+                {ASSESSMENT_TYPES.map((at) => (
+                  <NativeSelectOption key={at} value={at}>
+                    {t(ASSESSMENT_TYPE_LABELS[at])}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <FieldDescription>
+                {t(
+                  "Shapes the goal decomposition guidance, the reviewer-agent default (internal/external default to on-failure) and the project's per-type execution profile binding.",
                 )}
               </FieldDescription>
             </Field>

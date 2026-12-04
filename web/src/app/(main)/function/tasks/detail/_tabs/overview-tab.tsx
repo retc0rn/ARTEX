@@ -44,6 +44,7 @@ import type {
   TaskGoal,
   TaskScopeRow,
 } from "@/lib/types";
+import { ASSESSMENT_TYPES, ASSESSMENT_TYPE_LABELS, type AssessmentType } from "@/lib/types";
 
 import { initialOverviewTabState, overviewTabReducer } from "../_state/overview-tab.reducer";
 import {
@@ -691,6 +692,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       <ReviewerModeCard taskId={taskId} />
       <ExecProfileCard taskId={taskId} />
       <ProjectCard taskId={taskId} />
+      <AssessmentTypeCard taskId={taskId} />
       {coverage && coverage.enabled && (coverage.scope_rows > 0 || (coverage.gaps?.length ?? 0) > 0) && (
         <Card>
           <CardHeader>
@@ -1782,6 +1784,101 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             )}
           </p>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// AssessmentTypeCard retags the task's WS5 engagement kind. The type drives
+// the goal-decomposition guidance, the reviewer default (creation-time) and
+// the project's per-type exec profile binding; retagging a live task updates
+// the prompts of its cached agents on their next run.
+function AssessmentTypeCard({ taskId }: { taskId: string }) {
+  const [bound, setBound] = React.useState<AssessmentType | undefined>(undefined);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState("");
+  const taskIdRef = React.useRef(taskId);
+  taskIdRef.current = taskId;
+  const requestRef = React.useRef(0);
+
+  const load = React.useCallback(async () => {
+    if (taskIdRef.current !== taskId) return;
+    const request = ++requestRef.current;
+    setErr("");
+    try {
+      const task = await api.task(taskId);
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      const at = (task.assessment_type || "webapp") as AssessmentType;
+      setBound(ASSESSMENT_TYPES.includes(at) ? at : "generic");
+    } catch (e) {
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setBound(undefined);
+      setErr((e as Error).message);
+    }
+  }, [taskId]);
+
+  React.useEffect(() => {
+    setBound(undefined);
+    setErr("");
+    setBusy(false);
+    void load();
+  }, [load]);
+
+  async function change(raw: string) {
+    const request = ++requestRef.current;
+    setBusy(true);
+    setErr("");
+    try {
+      const task = await api.setTaskAssessmentType(taskId, raw);
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      const at = (task.assessment_type || "webapp") as AssessmentType;
+      setBound(ASSESSMENT_TYPES.includes(at) ? at : "generic");
+    } catch (e) {
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setErr((e as Error).message);
+    } finally {
+      if (taskIdRef.current === taskId && requestRef.current === request) setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <TargetIcon className="size-4 text-violet-500" /> {t("Assessment type")}
+          <span className="text-muted-foreground text-xs font-normal">
+            {t("(engagement kind: shapes agent guidance, reviewer default and exec profile binding)")}
+          </span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+          <NativeSelect
+            size="sm"
+            value={bound ?? "webapp"}
+            disabled={busy || bound === undefined}
+            onChange={(e) => void change(e.target.value)}
+          >
+            {ASSESSMENT_TYPES.map((at) => (
+              <NativeSelectOption key={at} value={at}>
+                {t(ASSESSMENT_TYPE_LABELS[at])}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <span className="text-muted-foreground text-xs">
+            {bound === undefined
+              ? err
+                ? t("The assessment type could not be read.")
+                : t("Reading the assessment type…")
+              : t("Agents' prompts pick up the new type on their next run.")}
+          </span>
+          {bound === undefined && err && (
+            <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => void load()}>
+              <RefreshCwIcon className="size-3.5" /> {t("Retry")}
+            </Button>
+          )}
+          {err && bound !== undefined && <span className="text-xs text-red-500">{err}</span>}
+        </div>
       </CardContent>
     </Card>
   );

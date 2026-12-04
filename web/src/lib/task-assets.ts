@@ -8,6 +8,9 @@ const ASSET_TYPE_LABELS: Record<NewAssetType, string> = {
   root_domain: t("Root domain"),
   service: t("Service"),
   subdomain: t("Subdomain"),
+  mobile_app: t("Mobile app"),
+  ssid: "SSID",
+  ad_object: t("AD object"),
 };
 
 const TASK_ASSET_SOURCE_LABELS: Record<string, string> = {

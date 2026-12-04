@@ -46,7 +46,23 @@ export interface Task {
   exec_profile_id?: number | null; // WS3 execution profile binding; null/absent = default runner
   project_id?: number | null; // WS4 engagement project; null/absent = unassigned ("No project")
   project_name?: string; // WS4 project label for list/badge rendering
+  assessment_type?: AssessmentType; // WS5 engagement kind; drives guidance, reviewer default and per-type exec profile
 }
+
+// WS5 assessment types (db.AssessmentTypes; keep in sync with migration 0036).
+export const ASSESSMENT_TYPES = ["webapp", "api", "external", "internal", "mobile", "wireless", "generic"] as const;
+export type AssessmentType = (typeof ASSESSMENT_TYPES)[number];
+
+// Human-readable labels for the assessment-type picker.
+export const ASSESSMENT_TYPE_LABELS: Record<AssessmentType, string> = {
+  webapp: "Web application",
+  api: "API",
+  external: "External network",
+  internal: "Internal network",
+  mobile: "Mobile app",
+  wireless: "Wireless",
+  generic: "General",
+};
 
 // WS4 engagement project: groups tasks of one engagement, owns scope defaults
 // (company) and the default execution profile, and nests task workspaces under
@@ -315,7 +331,18 @@ export interface TaskAssetView {
 }
 
 // ---- New unified asset model (new backend) ----
-export type NewAssetType = "root_domain" | "ip" | "subdomain" | "app" | "service" | "endpoint";
+// WS5: mobile_app / ssid / ad_object extend the vocabulary for mobile,
+// wireless and internal (Active Directory) engagements.
+export type NewAssetType =
+  | "root_domain"
+  | "ip"
+  | "subdomain"
+  | "app"
+  | "service"
+  | "endpoint"
+  | "mobile_app"
+  | "ssid"
+  | "ad_object";
 
 export interface Asset {
   id: number;

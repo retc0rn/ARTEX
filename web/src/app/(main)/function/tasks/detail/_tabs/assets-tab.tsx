@@ -14,6 +14,8 @@ import {
   PlusIcon,
   SmartphoneIcon,
   Trash2Icon,
+  WifiIcon,
+  UsersIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -69,6 +71,9 @@ const TABS: { key: NewAssetType; label: string; icon: LucideIcon }[] = [
   { key: "app", label: t("App"), icon: SmartphoneIcon },
   { key: "service", label: t("Service"), icon: LayoutTemplateIcon },
   { key: "endpoint", label: t("Endpoint"), icon: LinkIcon },
+  { key: "mobile_app", label: t("Mobile app"), icon: SmartphoneIcon },
+  { key: "ssid", label: "SSID", icon: WifiIcon },
+  { key: "ad_object", label: t("AD object"), icon: UsersIcon },
 ];
 
 function firstText(values: Array<string | undefined>, fallback: string): string {
@@ -91,6 +96,12 @@ function assetLabel(asset: Asset): string {
     }
     case "endpoint":
       return firstText([[asset.method, asset.url].filter(Boolean).join(" ")], `#${asset.id}`);
+    case "mobile_app":
+      return firstText([asset.app_name, asset.bundle_id, asset.url], `#${asset.id}`);
+    case "ssid":
+      return firstText([asset.app_name, asset.domain], `#${asset.id}`);
+    case "ad_object":
+      return firstText([asset.app_name, asset.domain, asset.ip], `#${asset.id}`);
   }
 }
 

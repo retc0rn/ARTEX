@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Company, ExecProfile, ProjectWithStats } from "@/lib/types";
+import { ASSESSMENT_TYPES, ASSESSMENT_TYPE_LABELS } from "@/lib/types";
 import { useProjectStore } from "@/stores/project/project-store";
 
 // WS4 §5.4: engagement projects. A project groups the tasks of one
@@ -291,6 +292,13 @@ export default function ProjectsPage() {
                   placeholder={t("<workspace>/exports")}
                 />
               </div>
+              {editor.id !== null ? (
+                <TypeProfilesEditor projectId={editor.id} execProfiles={execProfiles} />
+              ) : (
+                <p className="text-muted-foreground text-xs">
+                  {t("Per-assessment-type execution profiles can be bound after the project is created.")}
+                </p>
+              )}
               <Button disabled={saving || editor.name.trim() === ""} onClick={() => void save()}>
                 {saving ? t("Saving…") : editor.id === null ? t("Create project") : t("Save changes")}
               </Button>
@@ -298,6 +306,73 @@ export default function ProjectsPage() {
           ) : null}
         </SheetContent>
       </Sheet>
+    </div>
+  );
+}
+
+// TypeProfilesEditor binds execution profiles per assessment type on one
+// project (WS5 §6.2). Task creation resolves explicit pick → this map → the
+// project's flat default → none. Each row saves immediately; "None" removes
+// the binding.
+function TypeProfilesEditor({ projectId, execProfiles }: { projectId: number; execProfiles: ExecProfile[] }) {
+  const [profiles, setProfiles] = React.useState<Record<string, number> | null>(null);
+  const [busyType, setBusyType] = React.useState("");
+
+  React.useEffect(() => {
+    let alive = true;
+    api
+      .projectTypeProfiles(projectId)
+      .then((m) => {
+        if (alive) setProfiles(m);
+      })
+      .catch((err) => {
+        if (alive) toast.error(t("Failed to load type profiles: {error}", { error: (err as Error).message }));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+
+  async function change(assessmentType: string, raw: string) {
+    setBusyType(assessmentType);
+    try {
+      setProfiles(await api.setProjectTypeProfile(projectId, assessmentType, raw === "" ? 0 : Number(raw)));
+    } catch (err) {
+      toast.error(t("Failed to save type profile: {error}", { error: (err as Error).message }));
+    } finally {
+      setBusyType("");
+    }
+  }
+
+  return (
+    <div className="grid gap-2">
+      <Label>{t("Execution profile per assessment type")}</Label>
+      <div className="flex flex-col gap-1.5 rounded-md border p-2.5">
+        {ASSESSMENT_TYPES.map((at) => (
+          <div key={at} className="flex items-center gap-2">
+            <span className="w-32 shrink-0 text-sm">{t(ASSESSMENT_TYPE_LABELS[at])}</span>
+            <NativeSelect
+              size="sm"
+              className="flex-1"
+              value={profiles?.[at] ? String(profiles[at]) : ""}
+              disabled={profiles === null || busyType === at}
+              onChange={(e) => void change(at, e.target.value)}
+            >
+              <NativeSelectOption value="">{t("None (project default)")}</NativeSelectOption>
+              {execProfiles.map((e) => (
+                <NativeSelectOption key={e.id} value={String(e.id)}>
+                  {e.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        ))}
+      </div>
+      <p className="text-muted-foreground text-xs">
+        {t(
+          "New tasks of each type bind to the profile chosen here; without a row they fall back to the project's default execution profile.",
+        )}
+      </p>
     </div>
   );
 }
