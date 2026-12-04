@@ -58,6 +58,7 @@ import type {
   InterceptApprovalRow,
   InterceptDetail,
   InterceptPending,
+  ScanImport,
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
@@ -256,6 +257,7 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   if (q.status && q.status !== "all") p.set("status", q.status);
   if (q.reportState && q.reportState !== "all") p.set("report_state", q.reportState);
   if (q.verificationStatus && q.verificationStatus !== "all") p.set("verification_status", q.verificationStatus);
+  if (q.source && q.source !== "all") p.set("source", q.source);
   if (q.vulnclass && q.vulnclass !== "all") p.set("vulnclass", q.vulnclass);
   if (q.task && q.task !== "all") p.set("task_id", q.task);
   if (q.query?.trim()) p.set("q", q.query.trim());
@@ -1135,6 +1137,18 @@ export const api = {
     return r.json() as Promise<{ attachments: ChatAttachment[] }>;
   },
   stopChat: (taskId: string) => post<{ status: string }>(`/tasks/${taskId}/chat/stop`, {}),
+  // Scanner-export imports (WS1): upload one export, parsed server-side.
+  importScanExport: async (taskId: string, format: string, file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const r = await apiFetch(`/tasks/${taskId}/imports?format=${encodeURIComponent(format)}`, {
+      method: "POST",
+      body: fd,
+    });
+    if (!r.ok) throw new Error(t("Import failed: {error}", { error: `${r.status} ${await r.text()}` }));
+    return r.json() as Promise<Record<string, unknown>>;
+  },
+  listScanImports: (taskId: string) => get<{ imports: ScanImport[] }>(`/tasks/${taskId}/imports`),
   gc: (ttl = 86400) => post<{ removed: number }>(`/gc?ttl=${ttl}`, {}),
 
   // ---- LLM ----

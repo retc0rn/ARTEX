@@ -127,6 +127,25 @@ export function VerificationBadge({ finding }: { finding: Pick<Finding, "verific
   );
 }
 
+// SourceBadge marks an imported scanner lead (source = scanner:<name>) so the
+// list distinguishes unverified scanner claims from agent-reported findings.
+// It renders nothing for agent-reported rows.
+export function SourceBadge({ finding }: { finding: Pick<Finding, "source"> }) {
+  if (!finding.source || finding.source === "agent") return null;
+  const scanner = finding.source.replace(/^scanner:/, "");
+  return (
+    <span
+      className={cn(
+        "inline-flex w-fit items-center whitespace-nowrap rounded-md border px-2 py-0.5 font-medium text-xs",
+        toneClasses.slate,
+      )}
+      title={t("Imported from a scanner export; unverified until an agent reproduces it")}
+    >
+      {t("Lead · {scanner}", { scanner })}
+    </span>
+  );
+}
+
 export const UNASSIGNED_TASK = "__unassigned__";
 
 // Inline edit buffer: the expanded row's name/category/severity.
@@ -282,6 +301,7 @@ export function FindingsTable({
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant="outline">{t("Traffic evidence: {count}", { count: f.traffic_count ?? 0 })}</Badge>
+                      <SourceBadge finding={f} />
                       <VerificationBadge finding={f} />
                     </div>
                   </div>

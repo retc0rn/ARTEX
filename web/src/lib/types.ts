@@ -515,6 +515,7 @@ export interface Finding {
   poe_level?: number; // proof-of-exploitation level (3 or 4 when verified); 0 = none declared
   verification_status?: VerificationStatus; // automated verification outcome (S1)
   verification_note?: string; // why the status was reached; empty when verified
+  source?: string; // agent | scanner:<name> — scanner:* rows are imported unverified leads
   counterevidence?: string; // what was tested and did not work; optional, omitted when empty
   confidence_rationale?: string; // why the conclusion holds; optional, omitted when empty
   id: string;
@@ -604,6 +605,7 @@ export interface FindingQuery {
   status?: "all" | FindingStatus;
   reportState?: "all" | FindingReportState;
   verificationStatus?: "all" | VerificationStatus;
+  source?: "all" | "agent" | "scanner"; // scanner = any imported lead (scanner:*)
   vulnclass?: string;
   task?: string; // task id; "all"/empty = no task filter
   query?: string;
@@ -612,6 +614,18 @@ export interface FindingQuery {
   assetScope?: string;
   // company id from the sidebar switcher; also narrows the asset tree. Empty = all companies.
   company?: string;
+}
+
+// ScanImport is one scanner-export import recorded for a task (WS1 §2.3).
+export interface ScanImport {
+  id: number;
+  task_id: number;
+  format: string;
+  file_name: string;
+  file_size: number;
+  counters?: Record<string, unknown>;
+  error?: string;
+  created_at: string;
 }
 
 // ---- Findings by asset (asset view) ----

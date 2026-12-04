@@ -105,7 +105,7 @@ export default function FindingsPage() {
   }, [urlView]);
   const view = urlView as FindingView;
   const { filters, flat, asset, grouped, exportDialog, deepen, retest, expandedRow, reports, requests } = state;
-  const { severity, status, reportState, verificationStatus, vulnclass, task, sort, search, query } = filters;
+  const { severity, status, reportState, verificationStatus, source, vulnclass, task, sort, search, query } = filters;
   const { page: flatPage, size: flatPageSize } = state.pagination;
   const { tree: assetTree, scope: assetScope } = asset;
   const { groups, groupTotal, expanded: expandedGroups, findings: groupFindings } = grouped;
@@ -130,6 +130,7 @@ export default function FindingsPage() {
     status,
     reportState,
     verificationStatus,
+    source,
     vulnclass,
     task,
     sort,
@@ -181,6 +182,7 @@ export default function FindingsPage() {
           status?: unknown;
           reportState?: unknown;
           verificationStatus?: unknown;
+          source?: unknown;
           vulnclass?: unknown;
           task?: unknown;
           sort?: unknown;
@@ -200,6 +202,9 @@ export default function FindingsPage() {
           VERIFICATION_STATUSES.includes(parsed.verificationStatus as VerificationStatus)
         ) {
           restored.verificationStatus = parsed.verificationStatus as "all" | VerificationStatus;
+        }
+        if (parsed.source === "all" || parsed.source === "agent" || parsed.source === "scanner") {
+          restored.source = parsed.source;
         }
         if (typeof parsed.vulnclass === "string" && parsed.vulnclass) restored.vulnclass = parsed.vulnclass;
         if (typeof parsed.task === "string" && parsed.task) restored.task = parsed.task;
@@ -222,9 +227,9 @@ export default function FindingsPage() {
     if (!preferencesHydrated) return;
     setLocalStorageValue(
       FINDING_LIST_PREFERENCE_KEY,
-      JSON.stringify({ view, severity, status, reportState, verificationStatus, vulnclass, task, sort }),
+      JSON.stringify({ view, severity, status, reportState, verificationStatus, source, vulnclass, task, sort }),
     );
-  }, [preferencesHydrated, reportState, severity, sort, status, task, verificationStatus, view, vulnclass]);
+  }, [preferencesHydrated, reportState, severity, sort, source, status, task, verificationStatus, view, vulnclass]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the reducer reads the latest search; re-arm on every keystroke.
   React.useEffect(() => {
@@ -261,6 +266,7 @@ export default function FindingsPage() {
           status,
           reportState,
           verificationStatus,
+          source,
           vulnclass,
           task,
           query,
@@ -317,6 +323,7 @@ export default function FindingsPage() {
         status,
         reportState,
         verificationStatus,
+        source,
         vulnclass,
         task,
         query,
@@ -342,6 +349,7 @@ export default function FindingsPage() {
     status,
     reportState,
     verificationStatus,
+    source,
     vulnclass,
     task,
     query,
@@ -361,6 +369,7 @@ export default function FindingsPage() {
         status,
         reportState,
         verificationStatus,
+        source,
         vulnclass,
         task,
         query,
@@ -380,7 +389,7 @@ export default function FindingsPage() {
       dispatch({ type: "assetTreeLoadFailed" });
       toast.error(t("Failed to load the asset tree: {error}", { error: (e as Error).message }));
     }
-  }, [company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, task, query, sort]);
+  }, [company, filterFingerprint, reportState, severity, source, status, verificationStatus, vulnclass, task, query, sort]);
 
   const refreshGroups = React.useCallback(async () => {
     const requestFilter = filterFingerprint;
@@ -394,6 +403,7 @@ export default function FindingsPage() {
         status,
         reportState,
         verificationStatus,
+        source,
         vulnclass,
         task,
         query,
@@ -419,6 +429,7 @@ export default function FindingsPage() {
     severity,
     status,
     verificationStatus,
+    source,
     vulnclass,
     task,
     query,
@@ -440,6 +451,7 @@ export default function FindingsPage() {
           status,
           reportState,
           verificationStatus,
+          source,
           vulnclass,
           task: key,
           query,
@@ -460,7 +472,7 @@ export default function FindingsPage() {
         dispatch({ type: "groupLoadFailed", key, page: groupPage, pageSize: groupPageSize });
       }
     },
-    [company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, query, sort],
+    [company, filterFingerprint, reportState, severity, source, status, verificationStatus, vulnclass, query, sort],
   );
 
   React.useEffect(() => {
@@ -1030,6 +1042,20 @@ export default function FindingsPage() {
                   {VERIFICATION_META[st].label}
                 </SelectItem>
               ))}
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={source}
+            onValueChange={(v) => dispatch({ type: "filterChanged", patch: { source: v as "all" | "agent" | "scanner" } })}
+          >
+            <SelectTrigger size="sm" className="w-36">
+              <SelectValue placeholder={t("Source")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t("All sources")}</SelectItem>
+              <SelectItem value="agent">{t("Agent-reported")}</SelectItem>
+              <SelectItem value="scanner">{t("Scanner leads (unverified)")}</SelectItem>
             </SelectContent>
           </Select>
 

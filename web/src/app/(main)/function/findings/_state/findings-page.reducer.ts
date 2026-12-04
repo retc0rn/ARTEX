@@ -93,6 +93,8 @@ export type FindingsFilters = {
   status: "all" | FindingStatus;
   reportState: "all" | FindingReportState;
   verificationStatus: "all" | VerificationStatus;
+  /** Row origin: agent-reported vs imported scanner lead. */
+  source: "all" | "agent" | "scanner";
   vulnclass: string;
   task: string;
   sort: FindingSort;
@@ -237,6 +239,7 @@ export function createInitialFindingsPageState(): FindingsPageState {
       status: "all",
       reportState: "all",
       verificationStatus: "all",
+      source: "all",
       vulnclass: "all",
       task: "all",
       sort: "severity",
