@@ -799,8 +799,13 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker"}
 	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
+	// WS4: project tasks write their workspace tree under
+	// data/projects/<client>/<slug>/; the per-task base keeps every downstream
+	// base/tasks/<id>/ join landing in the right place (docs/fork/DESIGN.md §5).
+	taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
+	workBase := taskWorkBase(s.m.pg, s.m.dir, taskNum)
 	window := workerRuntime.CompactionWindow()
-	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
+	wk := agent.NewWorker(workerRuntime, "task-router", workBase, tx, window, s.agentMaxTurns("worker"))
 	wk.SetFindingRecorder(s.evidenceStore())
 	wk.SetTriageClient(s.triageClient()) // advisory dedup on report_finding (nil = off)
 	s.applyTriageThreshold()             // stored suppression threshold (cheap, idempotent)
@@ -837,7 +842,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	wk.SetWebSearch(s.webSearchFor("worker"))
 	wk.SetConstraintInject(s.constraintInjectWorker) // operation-constraint injection into the worker (configurable, on by default)
-	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
+	pl := agent.NewPlanner(plannerRuntime, "task-router", workBase, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetTriageClient(s.triageClient()) // the planner registers findings too (wrap-up paths)
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
@@ -864,7 +869,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.
 	s.wireTaskLessons(t, wk, pl)
-	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
+	main := agent.NewMainAgent(mainRuntime, "task-router", workBase, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
 	main.SetFindingRecorder(s.evidenceStore())
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)
 	main.SetNonStreaming(mainRuntime.nonStreaming)

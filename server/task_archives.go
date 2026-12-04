@@ -180,7 +180,8 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		return pgdb.ErrTaskArchiveNotFound
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "stage_files", 10)
-	fileStage, err := stageTaskArchiveFiles(s.m.dir, job.ID, taskID, task.ExplorationID)
+	// WS4: the workspace may nest under the project directory.
+	fileStage, err := stageTaskArchiveFiles(s.m.dir, taskDataDir(s.m.pg, s.m.dir, job.TaskID), job.ID, taskID, task.ExplorationID)
 	if err != nil {
 		return err
 	}
@@ -384,7 +385,11 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 		}
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_files", 55)
-	files, err := installTaskArchiveFiles(s.m.dir, extracted, strconv.FormatInt(job.TaskID, 10), job.ID, s.execPriv)
+	// The files land in the flat layout: the task row (and with it the WS4
+	// project binding that decides the nested path) only exists after the
+	// database restore below.
+	flatTaskDir := filepath.Join(s.m.dir, "tasks", strconv.FormatInt(job.TaskID, 10))
+	files, err := installTaskArchiveFiles(s.m.dir, extracted, flatTaskDir, strconv.FormatInt(job.TaskID, 10), job.ID, s.execPriv)
 	if err != nil {
 		return err
 	}
@@ -422,6 +427,15 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 	databaseRestored = true
 	if err := files.commit(); err != nil {
 		return err
+	}
+	// WS4: now that the restored row carries its project binding, move the
+	// workspace into the project layout. A failed move leaves the data safe in
+	// the flat layout, so it degrades to a warning rather than failing the
+	// restore.
+	if nested := taskDataDir(s.m.pg, s.m.dir, job.TaskID); nested != flatTaskDir {
+		if _, err := moveTaskWorkspace(flatTaskDir, nested); err != nil {
+			log.Printf("[task-archive] restored task %d workspace stays flat: %v", job.TaskID, err)
+		}
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "consume_package", 95)
 	if err := s.removeStoredArchive(job.ArchivePath); err != nil {

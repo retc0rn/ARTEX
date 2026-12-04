@@ -235,7 +235,16 @@ func (e *Engine) SetKillSwitchConfig(dataDir string, priv ExecPrivilege) {
 func (e *Engine) killLocalTask(taskID string) {
 	taskDir := ""
 	if e.killDataDir != "" && taskID != "" {
-		taskDir = filepath.Join(e.killDataDir, "tasks", taskID)
+		if id, err := strconv.ParseInt(taskID, 10, 64); err == nil && id > 0 {
+			// WS4: resolve the project-nested workspace when the task has one.
+			var pg *db.DB
+			if e.m != nil {
+				pg = e.m.pg
+			}
+			taskDir = taskDataDir(pg, e.killDataDir, id)
+		} else {
+			taskDir = filepath.Join(e.killDataDir, "tasks", taskID)
+		}
 	}
 	_ = KillLocalTaskProcesses(taskDir, e.killExecPriv)
 }

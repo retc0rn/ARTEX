@@ -280,7 +280,7 @@ func TestTaskArchiveRestoreRunDirOwnershipAsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stage, err := stageTaskArchiveFiles(f.data, 1, taskID, 73)
+	stage, err := stageTaskArchiveFiles(f.data, filepath.Join(f.data, "tasks", taskID), 1, taskID, 73)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestTaskArchiveRestoreRunDirOwnershipAsRoot(t *testing.T) {
 	if err := extractTaskArchivePackage(archivePath, checksum, extracted); err != nil {
 		t.Fatal(err)
 	}
-	installed, err := installTaskArchiveFiles(f.data, extracted, taskID, 1, f.priv)
+	installed, err := installTaskArchiveFiles(f.data, extracted, filepath.Join(f.data, "tasks", taskID), taskID, 1, f.priv)
 	if err != nil {
 		t.Fatal(err)
 	}

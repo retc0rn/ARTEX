@@ -895,6 +895,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/exec-profiles/{id}", perm.Authenticated, s.updateExecProfile)
 	s.handle(mux, "DELETE /api/exec-profiles/{id}", perm.Authenticated, s.deleteExecProfile)
 	s.handle(mux, "POST /api/exec-profiles/{id}/test", perm.Authenticated, s.testExecProfile)
+	s.handle(mux, "GET /api/projects", perm.Authenticated, s.listProjects)
+	s.handle(mux, "POST /api/projects", perm.Authenticated, s.createProject)
+	s.handle(mux, "GET /api/projects/{id}", perm.Authenticated, s.getProject)
+	s.handle(mux, "PATCH /api/projects/{id}", perm.Authenticated, s.updateProject)
+	s.handle(mux, "DELETE /api/projects/{id}", perm.Authenticated, s.deleteProject)
+	s.handle(mux, "POST /api/tasks/{id}/project", perm.Authenticated, s.moveTaskProject)
 	s.handle(mux, "GET /api/exec-route-rules", perm.Authenticated, s.listExecRouteRules)
 	s.handle(mux, "PUT /api/exec-route-rules", perm.Authenticated, s.putExecRouteRule)
 	s.handle(mux, "DELETE /api/exec-route-rules/{prefix}", perm.Authenticated, s.deleteExecRouteRule)
@@ -1332,10 +1338,23 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	// non-numeric id, or one no task is scoped to, returns an empty list.
 	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
+	// project scopes the list to one WS4 engagement; project=none selects the
+	// unassigned ("No project") tasks.
+	projectParam := strings.TrimSpace(r.URL.Query().Get("project"))
+	projectID, projectErr := strconv.ParseInt(projectParam, 10, 64)
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
 		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
 			continue
+		}
+		if projectParam != "" {
+			if projectParam == "none" {
+				if t.ProjectID != nil {
+					continue
+				}
+			} else if projectErr != nil || t.ProjectID == nil || *t.ProjectID != projectID {
+				continue
+			}
 		}
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
@@ -1925,6 +1944,7 @@ type createTaskReq struct {
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
 	ReviewerMode         string   `json:"reviewer_mode,omitempty"`     // WS2 reviewer gate: off (default) | on-failure | always
 	ExecProfileID        *int64   `json:"exec_profile_id,omitempty"`   // WS3 execution profile binding; omitted/null = default runner
+	ProjectID            *int64   `json:"project_id,omitempty"`        // WS4 engagement project; inherits its company + default exec profile when unset
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -2006,8 +2026,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:      req.TargetGate,
 		ReviewerMode:    req.ReviewerMode,
 		ExecProfileID:   req.ExecProfileID,
+		ProjectID:       req.ProjectID,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrProjectNotFound) {
+			writeErr(w, 400, "project not found")
+			return
+		}
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
 			writeErr(w, 400, "task category not found or invalid")
 			return
@@ -4709,7 +4734,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			resume := func() { s.reviveTask(t) } // an operator turn in the chat adds a goal → resumes the task like the console; the admission guards still refuse a settling or budget-exhausted task
 			// Splice the list of [absolute paths] of uploaded attachments into the message sent to the agent; it uses them to open files via Read/Bash.
 			// mainDir = the main agent's run directory (its CWD, tasks/<id>/main), the same call as chatUpload's target dir and the agent itself.
-			mainDir := agent.EnsureRunDir(s.m.dir, maTaskID, 0)
+			mainDir := agent.EnsureRunDir(taskWorkBase(s.m.pg, s.m.dir, maTaskID), maTaskID, 0)
 			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, mainDir)
 			// Tag the turn for the target gate: the task, the "mainagent" lane and the approval scope.
 			gctx := intercept.WithTaskContext(ctx, t.ID, "mainagent", func(a db.Activity) {

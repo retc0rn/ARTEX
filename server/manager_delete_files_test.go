@@ -139,7 +139,7 @@ func TestDeleteTaskFilesRemovesSpillDir(t *testing.T) {
 		createDeleteFixture(t, dataDir, path, false)
 	}
 
-	stage, err := stageTaskFiles(dataDir, "77", 12)
+	stage, err := stageTaskFiles(dataDir, filepath.Join(dataDir, "tasks", "77"), "77", 12)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestStageTaskFilesRollbackRestoresWorkspaceAndTranscripts(t *testing.T) {
 		createDeleteFixture(t, dataDir, path, false)
 	}
 
-	stage, err := stageTaskFiles(dataDir, "77", 12)
+	stage, err := stageTaskFiles(dataDir, filepath.Join(dataDir, "tasks", "77"), "77", 12)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestStageTaskFilesRollbackReportsRestoreFailure(t *testing.T) {
 	workspace := filepath.Join(dataDir, "tasks", "77")
 	createDeleteFixture(t, dataDir, filepath.Join("tasks", "77"), true)
 
-	stage, err := stageTaskFiles(dataDir, "77", 12)
+	stage, err := stageTaskFiles(dataDir, filepath.Join(dataDir, "tasks", "77"), "77", 12)
 	if err != nil {
 		t.Fatal(err)
 	}

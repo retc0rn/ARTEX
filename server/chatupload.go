@@ -90,7 +90,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.engine.decInflight(id)
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-		base = agent.EnsureRunDir(s.m.dir, taskID, 0)
+		base = agent.EnsureRunDir(taskWorkBase(s.m.pg, s.m.dir, taskID), taskID, 0)
 	} else if sub == "sessions" {
 		base = agent.EnsureSessionDir(s.m.dir, id)
 	}

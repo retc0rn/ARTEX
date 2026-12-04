@@ -40,7 +40,7 @@ func TestTaskArchiveSkipsSpecialFiles(t *testing.T) {
 	ln.(*net.UnixListener).SetUnlinkOnClose(false)
 	ln.Close()
 
-	stage, err := stageTaskArchiveFiles(dataDir, 1, taskID, 7)
+	stage, err := stageTaskArchiveFiles(dataDir, filepath.Join(dataDir, "tasks", taskID), 1, taskID, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestTaskArchiveSkipsSpecialFiles(t *testing.T) {
 	if err := extractTaskArchivePackage(archivePath, checksum, extracted); err != nil {
 		t.Fatalf("the archive of the task cannot be restored: %v", err)
 	}
-	installed, err := installTaskArchiveFiles(dataDir, extracted, taskID, 1, ExecPrivilege{})
+	installed, err := installTaskArchiveFiles(dataDir, extracted, filepath.Join(dataDir, "tasks", taskID), taskID, 1, ExecPrivilege{})
 	if err != nil {
 		t.Fatal(err)
 	}

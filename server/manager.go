@@ -72,6 +72,8 @@ type Task struct {
 	PlanQuietMode        bool                   `json:"plan_quiet_mode"`           // planner quiet-mode switch (#86), editable mid-run
 	ReviewerMode         string                 `json:"reviewer_mode"`             // WS2 reviewer gate (off|on-failure|always), editable mid-run
 	ExecProfileID        *int64                 `json:"exec_profile_id,omitempty"` // WS3 execution profile binding; nil = default runner
+	ProjectID            *int64                 `json:"project_id,omitempty"`      // WS4 engagement project; nil = unassigned
+	ProjectName          string                 `json:"project_name,omitempty"`    // WS4 project label for list/badge rendering
 	CoverageEnabled      bool                   `json:"coverage_enabled"`          // asset coverage feature switch (fixed at creation, on by default)
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
@@ -1069,6 +1071,8 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		PlanQuietMode:   pt.PlanQuietMode,
 		ReviewerMode:    pt.ReviewerMode,
 		ExecProfileID:   pt.ExecProfileID,
+		ProjectID:       pt.ProjectID,
+		ProjectName:     pt.ProjectName,
 		CoverageEnabled: pt.CoverageEnabled,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
@@ -1767,7 +1771,8 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 
 	var fileStage *taskFileDeleteStage
 	if opts.DeleteFiles {
-		fileStage, err = stageTaskFiles(m.dir, id, registered.ExplorationID)
+		// WS4: the workspace may nest under the project directory.
+		fileStage, err = stageTaskFiles(m.dir, taskDataDir(m.pg, m.dir, n), id, registered.ExplorationID)
 		if err != nil {
 			return result, err
 		}
@@ -1891,10 +1896,12 @@ type taskFileDeleteStage struct {
 // These parents can be separate mounts (for example, a task workspace bind mount
 // inside the Docker Desktop data volume). The trailing dash in the transcript
 // prefix is significant: exploration 12 must not match exploration 123.
-func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
+// workspaceDir is the resolved task workspace (WS4: project-nested when the
+// task belongs to a project, flat data/tasks/<id> otherwise).
+func stageTaskFiles(dataDir, workspaceDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
 	stage := &taskFileDeleteStage{}
 	var targets []string
-	for _, dir := range []string{filepath.Join(dataDir, "tasks", taskID), agent.TaskSpillDir(dataDir, taskID)} {
+	for _, dir := range []string{workspaceDir, agent.TaskSpillDir(dataDir, taskID)} {
 		if _, err := os.Lstat(dir); err == nil {
 			targets = append(targets, dir)
 		} else if !os.IsNotExist(err) {
@@ -1994,7 +2001,7 @@ func (s *taskFileDeleteStage) rollback() error {
 
 // deleteTaskFiles retains the standalone helper contract used by focused tests.
 func deleteTaskFiles(dataDir, taskID string, explorationID int64) (bool, error) {
-	stage, err := stageTaskFiles(dataDir, taskID, explorationID)
+	stage, err := stageTaskFiles(dataDir, filepath.Join(dataDir, "tasks", taskID), taskID, explorationID)
 	if err != nil {
 		return false, err
 	}
@@ -2044,13 +2051,15 @@ func taskFileStageEntryValid(dataDir, parent, taskID, name string) bool {
 // directory, which shareRunDirs does not share. Symlinks are never followed.
 func recoverTaskFileStages(dataDir string, taskAlive func(int64) (bool, error)) error {
 	var errs []error
-	// The parents stageTaskFiles stages in: the task workspace, the spill
-	// directory (agent.TaskSpillDir) and the transcripts.
+	// The parents stageTaskFiles stages in: the task workspace parent (flat and
+	// WS4 project-nested), the spill directory (agent.TaskSpillDir) and the
+	// transcripts.
 	parents := []string{
 		filepath.Join(dataDir, "tasks"),
 		filepath.Join(dataDir, "spill", "tasks"),
 		filepath.Join(dataDir, "transcripts"),
 	}
+	parents = append(parents, projectTaskParents(dataDir)...)
 	for _, parent := range parents {
 		entries, err := os.ReadDir(parent)
 		if os.IsNotExist(err) {

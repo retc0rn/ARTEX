@@ -55,7 +55,7 @@ func TestTaskArchiveStageJournalRejectsHostilePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := stageTaskArchiveFiles(dataDir, 42, "7", 9); err == nil {
+		if _, err := stageTaskArchiveFiles(dataDir, filepath.Join(dataDir, "tasks", "7"), 42, "7", 9); err == nil {
 			t.Fatal("stageTaskArchiveFiles accepted hostile absolute Source outside dataDir")
 		}
 		if _, err := os.Stat(victim); err != nil {
@@ -93,7 +93,7 @@ func TestTaskArchiveStageJournalRejectsHostilePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := stageTaskArchiveFiles(dataDir, 43, "7", 9); err == nil {
+		if _, err := stageTaskArchiveFiles(dataDir, filepath.Join(dataDir, "tasks", "7"), 43, "7", 9); err == nil {
 			t.Fatal("stageTaskArchiveFiles accepted hostile ../ Relative traversal")
 		}
 		entries, err := os.ReadDir(outsideDir)
@@ -131,7 +131,7 @@ func TestTaskArchiveStageJournalRejectsHostilePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := stageTaskArchiveFiles(dataDir, 44, "7", 9); err == nil {
+		if _, err := stageTaskArchiveFiles(dataDir, filepath.Join(dataDir, "tasks", "7"), 44, "7", 9); err == nil {
 			t.Fatal("stageTaskArchiveFiles accepted mismatched ArchiveID/TaskID journal")
 		}
 		if _, err := os.Stat(taskDir); err != nil {
@@ -197,7 +197,7 @@ func TestTaskArchiveStageJournalRejectsHostilePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		stage, err := stageTaskArchiveFiles(dataDir, 46, "7", 9)
+		stage, err := stageTaskArchiveFiles(dataDir, filepath.Join(dataDir, "tasks", "7"), 46, "7", 9)
 		if err != nil {
 			t.Fatalf("valid journal rejected: %v", err)
 		}

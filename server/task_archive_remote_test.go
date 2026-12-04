@@ -314,7 +314,7 @@ func TestTaskArchiveStageRecoveryAfterCommit(t *testing.T) {
 				if err := os.WriteFile(file, []byte("retain until commit"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				stage, err := stageTaskArchiveFiles(m.dir, job.ID, task.ID, pgTask.ExplorationID)
+				stage, err := stageTaskArchiveFiles(m.dir, filepath.Join(m.dir, "tasks", task.ID), job.ID, task.ID, pgTask.ExplorationID)
 				if err != nil {
 					t.Fatal(err)
 				}

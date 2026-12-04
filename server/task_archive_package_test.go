@@ -41,7 +41,7 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 		}
 	}
 
-	stage, err := stageTaskArchiveFiles(dataDir, 1, taskID, explorationID)
+	stage, err := stageTaskArchiveFiles(dataDir, filepath.Join(dataDir, "tasks", taskID), 1, taskID, explorationID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 			t.Fatalf("package entry files/tasks/%s/%s: %v", taskID, rel, err)
 		}
 	}
-	installed, err := installTaskArchiveFiles(dataDir, extracted, taskID, 1, ExecPrivilege{})
+	installed, err := installTaskArchiveFiles(dataDir, extracted, filepath.Join(dataDir, "tasks", taskID), taskID, 1, ExecPrivilege{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestTaskArchiveStageJournalRollsBackInterruptedMoves(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stage, err := stageTaskArchiveFiles(dataDir, 9, "42", 73)
+	stage, err := stageTaskArchiveFiles(dataDir, filepath.Join(dataDir, "tasks", "42"), 9, "42", 73)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
 	if err := os.WriteFile(source, []byte("evidence"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := installTaskArchiveFiles(dataDir, extracted, "42", 11, ExecPrivilege{})
+	_, err := installTaskArchiveFiles(dataDir, extracted, filepath.Join(dataDir, "tasks", "42"), "42", 11, ExecPrivilege{})
 	if err != nil {
 		t.Fatal(err)
 	}

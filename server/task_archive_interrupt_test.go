@@ -66,7 +66,7 @@ func TestRemoteArchiveInterruptionRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stage, err := stageTaskArchiveFiles(m.dir, job.ID, task.ID, snapshot.ExplorationID)
+			stage, err := stageTaskArchiveFiles(m.dir, filepath.Join(m.dir, "tasks", task.ID), job.ID, task.ID, snapshot.ExplorationID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -149,7 +149,7 @@ func TestRemoteArchiveInterruptionRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				if phase != "restore_download_before_install" {
-					if _, err := installTaskArchiveFiles(m.dir, extracted, task.ID, job.ID, s.execPriv); err != nil {
+					if _, err := installTaskArchiveFiles(m.dir, extracted, filepath.Join(m.dir, "tasks", task.ID), task.ID, job.ID, s.execPriv); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -338,7 +338,7 @@ func TestArchivePartialRecoveryRetainsJournalOnFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stage, err := stageTaskArchiveFiles(m.dir, job.ID, task.ID, snapshot.ExplorationID)
+			stage, err := stageTaskArchiveFiles(m.dir, filepath.Join(m.dir, "tasks", task.ID), job.ID, task.ID, snapshot.ExplorationID)
 			if err != nil {
 				t.Fatal(err)
 			}

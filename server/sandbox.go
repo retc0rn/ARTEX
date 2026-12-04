@@ -101,6 +101,8 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	if err != nil || tid <= 0 {
 		return info, fmt.Errorf("invalid task id %q", taskID)
 	}
+	// WS4: project tasks nest their workspace under data/projects/<client>/<slug>/.
+	info.TaskDir = taskDataDir(pg, dataDir, tid)
 	var errs []error
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}

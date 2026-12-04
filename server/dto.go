@@ -66,6 +66,8 @@ type TaskDTO struct {
 	PlanQuietMode      bool               `json:"plan_quiet_mode"`           // planner quiet-mode switch (#86), editable mid-run
 	ReviewerMode       string             `json:"reviewer_mode"`             // WS2 reviewer gate (off|on-failure|always), editable mid-run
 	ExecProfileID      *int64             `json:"exec_profile_id,omitempty"` // WS3 execution profile binding; nil = default runner
+	ProjectID          *int64             `json:"project_id,omitempty"`      // WS4 engagement project; nil = unassigned
+	ProjectName        string             `json:"project_name,omitempty"`    // WS4 project label
 	TargetGate         bool               `json:"target_gate"`               // approval gate for asset targets, opt-in, editable mid-run
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
@@ -175,6 +177,8 @@ func taskDTO(t *Task, status string) TaskDTO {
 		PlanQuietMode:      t.PlanQuietMode,
 		ReviewerMode:       t.ReviewerMode,
 		ExecProfileID:      t.ExecProfileID,
+		ProjectID:          t.ProjectID,
+		ProjectName:        t.ProjectName,
 		TargetGate:         t.targetGate.Load(),
 	}
 }

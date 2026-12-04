@@ -66,7 +66,7 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if t == nil {
 				return actool.Errorf("Error: task not found"), nil
 			}
-			att, err := stageAskOperatorImage(s.m.dir, ri.TaskID, ri.IntentID, req.ImagePath)
+			att, err := stageAskOperatorImageRel(s.m.dir, taskWorkspaceRel(s.m.pg, ri.TaskID), ri.TaskID, ri.IntentID, req.ImagePath)
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
@@ -282,7 +282,21 @@ func stageAskOperatorImage(dataDir string, taskID, intentID int64, src string) (
 	if src == "" {
 		return nil, nil
 	}
-	taskRel := filepath.Join("tasks", strconv.FormatInt(taskID, 10))
+	// WS4: the caller passes the resolver so project-nested workspaces anchor
+	// the same confinement (tasks/<id> or projects/<client>/<slug>/tasks/<id>).
+	return stageAskOperatorImageRel(dataDir, "", taskID, intentID, src)
+}
+
+// stageAskOperatorImageRel is stageAskOperatorImage with an explicit workspace
+// rel; taskRel == "" resolves the legacy flat layout (tests, no database).
+func stageAskOperatorImageRel(dataDir, taskRel string, taskID, intentID int64, src string) ([]chatAttachment, error) {
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return nil, nil
+	}
+	if taskRel == "" {
+		taskRel = filepath.Join("tasks", strconv.FormatInt(taskID, 10))
+	}
 	runName := "main"
 	if intentID > 0 {
 		runName = "i" + strconv.FormatInt(intentID, 10)

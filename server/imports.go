@@ -84,7 +84,7 @@ func (s *Server) importScanExport(w http.ResponseWriter, r *http.Request) {
 	// Stage under <workDir>/tasks/<id>/main/imports/ with the chat-upload
 	// confinement: every component is verified a real directory, never a
 	// symlink; the final name never clobbers an earlier import.
-	base := agent.EnsureRunDir(s.m.dir, taskID, 0)
+	base := agent.EnsureRunDir(taskWorkBase(s.m.pg, s.m.dir, taskID), taskID, 0)
 	root, err := os.OpenRoot(s.m.dir)
 	if err != nil {
 		writeErr(w, 500, "failed to open workspace root: "+err.Error())

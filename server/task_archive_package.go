@@ -97,7 +97,7 @@ func taskArchivePath(dataDir string, archiveID int64, taskID string) string {
 	return filepath.Join(taskArchiveRoot(dataDir), fmt.Sprintf("task-%s-%d.tar.zst", taskID, archiveID))
 }
 
-func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explorationID int64) (*taskArchiveFileStage, error) {
+func stageTaskArchiveFiles(dataDir, workspaceDir string, archiveID int64, taskID string, explorationID int64) (*taskArchiveFileStage, error) {
 	root := filepath.Join(taskArchiveRoot(dataDir), ".staging", strconv.FormatInt(archiveID, 10))
 	stage := &taskArchiveFileStage{dataDir: dataDir, root: root, payload: filepath.Join(root, "payload")}
 	journalPath := filepath.Join(root, "journal.json")
@@ -128,9 +128,10 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	}
 	stage.journal = archiveStageJournal{ArchiveID: archiveID, TaskID: taskID}
 	targets := []archiveFileMove{}
-	taskDir := filepath.Join(dataDir, "tasks", taskID)
-	if _, err := os.Lstat(taskDir); err == nil {
-		targets = append(targets, archiveFileMove{Source: taskDir, Relative: filepath.Join("files", "tasks", taskID)})
+	// WS4: the caller resolves the (possibly project-nested) workspace; the
+	// payload layout stays files/tasks/<id> regardless of source nesting.
+	if _, err := os.Lstat(workspaceDir); err == nil {
+		targets = append(targets, archiveFileMove{Source: workspaceDir, Relative: filepath.Join("files", "tasks", taskID)})
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -311,7 +312,7 @@ func (s *taskArchiveFileStage) commit() error {
 // transcripts back under the data directory. The workspace is the whole task
 // directory, run directories (main/, i<N>/) included; priv puts their ownership
 // back, and that of the spill directory.
-func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int64, priv ExecPrivilege) (*taskArchiveRestoreFiles, error) {
+func installTaskArchiveFiles(dataDir, extractedDir, taskDir, taskID string, archiveID int64, priv ExecPrivilege) (*taskArchiveRestoreFiles, error) {
 	stage := &taskArchiveRestoreFiles{extracted: extractedDir}
 	numericTaskID, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || numericTaskID <= 0 {
@@ -319,7 +320,7 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 	}
 	sources := []restoredArchivePath{}
 	workspace := filepath.Join(extractedDir, "files", "tasks", taskID)
-	taskDir := filepath.Join(dataDir, "tasks", taskID)
+	// WS4: the caller resolves the (possibly project-nested) restore destination.
 	hasWorkspace := false
 	if _, err := os.Lstat(workspace); err == nil {
 		sources = append(sources, restoredArchivePath{Source: workspace, Destination: taskDir})
@@ -956,7 +957,8 @@ func validateArchiveStageJournal(dataDir string, expectedArchiveID int64, expect
 	}
 
 	cleanDataDir := filepath.Clean(dataDir)
-	allowedTaskSrc := filepath.Join(cleanDataDir, "tasks", j.TaskID)
+	// WS4: the workspace source may nest under projects/<client>/<slug>/; the
+	// structural check keeps the validator database-free.
 	allowedTaskRel := filepath.Join("files", "tasks", j.TaskID)
 	allowedSpillSrc := filepath.Clean(agent.TaskSpillDir(cleanDataDir, j.TaskID))
 	allowedSpillRel := filepath.Join("files", "spill", "tasks", j.TaskID)
@@ -976,7 +978,7 @@ func validateArchiveStageJournal(dataDir string, expectedArchiveID int64, expect
 		}
 		cleanSrc := filepath.Clean(move.Source)
 		switch {
-		case cleanSrc == allowedTaskSrc && cleanRel == allowedTaskRel:
+		case validTaskWorkspacePath(cleanDataDir, cleanSrc, j.TaskID) && cleanRel == allowedTaskRel:
 			continue
 		case cleanSrc == allowedSpillSrc && cleanRel == allowedSpillRel:
 			continue
@@ -1009,7 +1011,6 @@ func validateArchiveRestoreJournal(dataDir, extractedRoot string, j archiveResto
 	cleanDataDir := filepath.Clean(dataDir)
 	cleanExtracted := filepath.Clean(extractedRoot)
 	allowedTaskSrc := filepath.Join(cleanExtracted, "files", "tasks", taskID)
-	allowedTaskDst := filepath.Join(cleanDataDir, "tasks", taskID)
 	allowedSpillSrc := filepath.Join(cleanExtracted, "files", "spill", "tasks", taskID)
 	allowedSpillDst := filepath.Clean(agent.TaskSpillDir(cleanDataDir, taskID))
 	transcriptsSrcDir := filepath.Join(cleanExtracted, "files", "transcripts")
@@ -1022,7 +1023,7 @@ func validateArchiveRestoreJournal(dataDir, extractedRoot string, j archiveResto
 		cleanSrc := filepath.Clean(move.Source)
 		cleanDst := filepath.Clean(move.Destination)
 		switch {
-		case cleanSrc == allowedTaskSrc && cleanDst == allowedTaskDst:
+		case cleanSrc == allowedTaskSrc && validTaskWorkspacePath(cleanDataDir, cleanDst, taskID):
 			continue
 		case cleanSrc == allowedSpillSrc && cleanDst == allowedSpillDst:
 			continue
