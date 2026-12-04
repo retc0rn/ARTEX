@@ -700,6 +700,8 @@ export interface FindingQuery {
   assetScope?: string;
   // company id from the sidebar switcher; also narrows the asset tree. Empty = all companies.
   company?: string;
+  // project id from the sidebar project switcher; "none" = findings of unassigned tasks. Empty = all projects (WS4).
+  project?: string;
 }
 
 // ScanImport is one scanner-export import recorded for a task (WS1 §2.3).

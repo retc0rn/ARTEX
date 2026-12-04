@@ -59,6 +59,7 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
+import { useActiveProject } from "@/stores/project/project-store";
 
 import { AssetTree, assetPathOf } from "./_components/asset-tree";
 import {
@@ -95,6 +96,9 @@ export default function FindingsPage() {
   // flat and grouped lists, the asset tree and the stat cards all send `company`.
   // Undefined means all companies.
   const company = useActiveCompany();
+  // The sidebar's project switcher narrows the same surfaces by the owning
+  // task's project_id (WS4); undefined means all projects.
+  const project = useActiveProject();
   const [urlView, setUrlView] = useQueryState("view", "flat", FINDING_VIEWS);
   const [state, dispatch] = React.useReducer(findingsPageReducer, urlView as FindingView, (initialView) => ({
     ...createInitialFindingsPageState(),
@@ -136,6 +140,7 @@ export default function FindingsPage() {
     sort,
     query,
     company,
+    project,
   ]);
   const activeFilterFingerprint = React.useRef(filterFingerprint);
   activeFilterFingerprint.current = filterFingerprint;
@@ -273,6 +278,7 @@ export default function FindingsPage() {
           sort,
           assetScope: activeAssetScope ?? undefined,
           company,
+          project,
         },
         ids: [...selectedIds],
       });
@@ -330,6 +336,7 @@ export default function FindingsPage() {
         sort,
         assetScope: activeAssetScope ?? undefined,
         company,
+        project,
       });
       if (request !== flatRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       dispatch({ type: "list/loaded", items: result.items, total: result.total });
@@ -342,6 +349,7 @@ export default function FindingsPage() {
   }, [
     activeAssetScope,
     company,
+    project,
     filterFingerprint,
     flatPage,
     flatPageSize,
@@ -375,6 +383,7 @@ export default function FindingsPage() {
         query,
         sort,
         company,
+        project,
       });
       if (request !== assetTreeRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       dispatch({
@@ -389,7 +398,7 @@ export default function FindingsPage() {
       dispatch({ type: "assetTreeLoadFailed" });
       toast.error(t("Failed to load the asset tree: {error}", { error: (e as Error).message }));
     }
-  }, [company, filterFingerprint, reportState, severity, source, status, verificationStatus, vulnclass, task, query, sort]);
+  }, [company, project, filterFingerprint, reportState, severity, source, status, verificationStatus, vulnclass, task, query, sort]);
 
   const refreshGroups = React.useCallback(async () => {
     const requestFilter = filterFingerprint;
@@ -409,6 +418,7 @@ export default function FindingsPage() {
         query,
         sort,
         company,
+        project,
       });
       if (request !== groupsRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       dispatch({
@@ -422,6 +432,7 @@ export default function FindingsPage() {
     }
   }, [
     company,
+    project,
     filterFingerprint,
     page,
     pageSize,
@@ -457,6 +468,7 @@ export default function FindingsPage() {
           query,
           sort,
           company,
+          project,
         });
         if (groupRequests.current[key] !== request || activeFilterFingerprint.current !== requestFilter) return;
         dispatch({
@@ -472,7 +484,7 @@ export default function FindingsPage() {
         dispatch({ type: "groupLoadFailed", key, page: groupPage, pageSize: groupPageSize });
       }
     },
-    [company, filterFingerprint, reportState, severity, source, status, verificationStatus, vulnclass, query, sort],
+    [company, project, filterFingerprint, reportState, severity, source, status, verificationStatus, vulnclass, query, sort],
   );
 
   React.useEffect(() => {
@@ -584,7 +596,7 @@ export default function FindingsPage() {
     let alive = true;
     const load = () => {
       api
-        .findingStats(company)
+        .findingStats(company, project)
         .then((s) => {
           if (alive) dispatch({ type: "statsLoaded", stats: s });
         })
@@ -598,7 +610,7 @@ export default function FindingsPage() {
       alive = false;
       stopPolling();
     };
-  }, [company]);
+  }, [company, project]);
 
   React.useEffect(() => {
     if (!statsLoaded) return;
@@ -625,7 +637,7 @@ export default function FindingsPage() {
         toast.success(t('Marked as "{label}"', { label: statusMeta("finding", next).label }));
         // refresh stat cards (pending count) and drop the row if it no longer matches the status filter
         api
-          .findingStats(company)
+          .findingStats(company, project)
           .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
           .catch(() => {
             // The row update remains valid even if the aggregate refresh fails.
@@ -652,7 +664,7 @@ export default function FindingsPage() {
         await api.setFindingReportState(f.finding_id, next);
         toast.success(t('Report stage set to "{label}"', { label: REPORT_STATE_META[next].label }));
         api
-          .findingStats(company)
+          .findingStats(company, project)
           .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
           .catch(() => {
             // The row update remains valid even if the aggregate refresh fails.
@@ -684,7 +696,7 @@ export default function FindingsPage() {
         void loadFlat();
         if (view === "asset") void loadAssetTree();
         api
-          .findingStats(company)
+          .findingStats(company, project)
           .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
           .catch(() => {
             // The list reload remains valid even if the aggregate refresh fails.
@@ -710,7 +722,7 @@ export default function FindingsPage() {
         void loadFlat();
         if (view === "asset") void loadAssetTree();
         api
-          .findingStats(company)
+          .findingStats(company, project)
           .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
           .catch(() => {
             // The list reload remains valid even if the aggregate refresh fails.
@@ -776,7 +788,7 @@ export default function FindingsPage() {
         );
         toast.success(t("Saved"));
         api
-          .findingStats(company)
+          .findingStats(company, project)
           .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
           .catch(() => {
             // The edit remains valid even if the aggregate refresh fails.
@@ -802,7 +814,7 @@ export default function FindingsPage() {
         dispatch({ type: "findingDeleted", findingId: f.finding_id as string, rowKey });
         toast.success(t("Vulnerability deleted"));
         api
-          .findingStats(company)
+          .findingStats(company, project)
           .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
           .catch(() => {
             // The deletion remains valid even if the aggregate refresh fails.
