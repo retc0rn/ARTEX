@@ -206,6 +206,12 @@ type FindingFilter struct {
 	// A company id that does not exist, or is not a number, matches nothing.
 	// Empty = do not filter by company. An AssetScope of c:<id> means the same.
 	Company string
+	// Project narrows to findings whose task belongs to one project. Unlike
+	// Company (asset-attributed), project attribution is the task's project_id:
+	// a finding belongs to project P iff its task does. "none" matches findings
+	// whose task is unassigned (or whose task row is gone). Empty = do not
+	// filter; a non-numeric id matches nothing.
+	Project string
 
 	// The three below are resolved from AssetScope by applyAssetScope; callers
 	// do not set them.
@@ -256,6 +262,21 @@ func (f FindingFilter) where() (string, []any) {
 	} else if tid, err := strconv.ParseInt(f.TaskID, 10, 64); err == nil && tid > 0 {
 		args = append(args, tid)
 		conds = append(conds, fmt.Sprintf("f.task_id = $%d", len(args)))
+	}
+	// Project filter: attributed through the owning task's project_id. "none"
+	// matches findings whose task has no project (or whose task row is gone);
+	// a non-numeric or missing id matches nothing.
+	switch strings.TrimSpace(f.Project) {
+	case "":
+	case "none":
+		conds = append(conds, "t.project_id IS NULL")
+	default:
+		if pid, err := strconv.ParseInt(strings.TrimSpace(f.Project), 10, 64); err == nil && pid > 0 {
+			args = append(args, pid)
+			conds = append(conds, fmt.Sprintf("t.project_id = $%d", len(args)))
+		} else {
+			conds = append(conds, "FALSE")
+		}
 	}
 	// Asset filter: asset_ids is a jsonb array; @> ANY(...) can use
 	// idx_findings_asset_ids.
@@ -672,7 +693,7 @@ type FindingTaskOption struct {
 // FindingStats returns whole-table counts (by severity, pending, and report
 // stage) and the sorted set of distinct vuln classes.
 func (d *DB) FindingStats() (*FindingStats, error) {
-	return d.FindingStatsForCompany("")
+	return d.FindingStatsFor("", "")
 }
 
 // FindingStatsForCompany is FindingStats narrowed by the Company rule of
@@ -680,8 +701,16 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 // company = whole table. A company view leaves out archived (cold) tasks: their
 // aggregates carry no asset or company attribution.
 func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
+	return d.FindingStatsFor(company, "")
+}
+
+// FindingStatsFor is FindingStatsForCompany additionally narrowed by the
+// Project rule of FindingFilter (a finding belongs to project P iff its task
+// does). A project view, like a company view, leaves out archived (cold)
+// tasks: their aggregates carry no project attribution either.
+func (d *DB) FindingStatsFor(company, project string) (*FindingStats, error) {
 	st := &FindingStats{VulnClasses: []string{}, Tasks: []FindingTaskOption{}}
-	f, err := d.resolveCompany(FindingFilter{Company: company})
+	f, err := d.resolveCompany(FindingFilter{Company: company, Project: project})
 	if err != nil {
 		return nil, err
 	}
@@ -739,7 +768,7 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	if err := trows.Err(); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(company) != "" {
+	if strings.TrimSpace(company) != "" || strings.TrimSpace(project) != "" {
 		return st, nil
 	}
 	archived, err := d.archivedTaskAggregates()

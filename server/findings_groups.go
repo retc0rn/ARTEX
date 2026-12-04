@@ -42,6 +42,9 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 		AssetScope: strings.TrimSpace(q.Get("asset_scope")),
 		// company is the sidebar switcher; it also narrows the asset tree.
 		Company: strings.TrimSpace(q.Get("company")),
+		// project narrows to findings whose task belongs to one project ("none"
+		// = findings whose task is unassigned).
+		Project: strings.TrimSpace(q.Get("project")),
 	}
 }
 

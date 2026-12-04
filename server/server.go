@@ -2624,8 +2624,9 @@ func (s *Server) resolveAssetIDs(ids []int64) map[int64]*db.Asset {
 // findingStats serves the whole-table aggregates (stat cards + vuln-class filter)
 // for the paginated Findings page.
 func (s *Server) findingStats(w http.ResponseWriter, r *http.Request) {
-	// company narrows the cards to the sidebar's company, with the list's rule.
-	st, err := s.m.pg.FindingStatsForCompany(r.URL.Query().Get("company"))
+	// company narrows the cards to the sidebar's company, with the list's rule;
+	// project narrows to findings whose task belongs to one project.
+	st, err := s.m.pg.FindingStatsFor(r.URL.Query().Get("company"), r.URL.Query().Get("project"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
