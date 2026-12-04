@@ -68,6 +68,10 @@ type Task struct {
 	// ExecProfileID binds the task to a WS3 execution profile; nil = the
 	// default artex-runner. See docs/fork/DESIGN.md §4.
 	ExecProfileID *int64 `json:"exec_profile_id,omitempty"`
+	// ProjectID groups the task into a WS4 engagement project; nil = unassigned
+	// ("No project" in the UI). See docs/fork/DESIGN.md §5.
+	ProjectID   *int64 `json:"project_id,omitempty"`
+	ProjectName string `json:"project_name,omitempty"`
 }
 
 // Reviewer gate modes (tasks.reviewer_mode, migration 0033).
@@ -225,6 +229,11 @@ type TaskCreateOptions struct {
 	// ExecProfileID binds the task to a WS3 execution profile; nil = the
 	// default artex-runner. Validated against ExecProfileUsable when set.
 	ExecProfileID *int64
+	// ProjectID groups the task into a WS4 engagement project. When set, the
+	// project must exist; its company becomes the task's company association
+	// (when CompanyIDs is empty) and its default exec profile fills
+	// ExecProfileID (when nil). Validated against the projects table.
+	ProjectID *int64
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -242,6 +251,28 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 	if opts.ExecProfileID != nil {
 		if _, err := d.ExecProfileUsable(*opts.ExecProfileID); err != nil {
 			return nil, fmt.Errorf("exec profile: %w", err)
+		}
+	}
+	// Project context (WS4): the project must exist; its company becomes the
+	// task's company association when the request names none, and its default
+	// exec profile fills an unset binding. Explicit task-level choices always
+	// win over project defaults.
+	if opts.ProjectID != nil {
+		project, err := d.Projects().GetProject(*opts.ProjectID)
+		if err != nil {
+			return nil, fmt.Errorf("project: %w", err)
+		}
+		if project == nil {
+			return nil, ErrProjectNotFound
+		}
+		if len(opts.CompanyIDs) == 0 && project.CompanyID != nil {
+			opts.CompanyIDs = []int64{*project.CompanyID}
+		}
+		if opts.ExecProfileID == nil && project.DefaultExecProfileID != nil {
+			if _, err := d.ExecProfileUsable(*project.DefaultExecProfileID); err != nil {
+				return nil, fmt.Errorf("project default exec profile: %w", err)
+			}
+			opts.ExecProfileID = project.DefaultExecProfileID
 		}
 	}
 	companyIDs, err := NormalizeTaskCompanyIDs(opts.CompanyIDs)
@@ -325,12 +356,13 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, reviewer_mode, exec_profile_id)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, opts.ReviewerMode, opts.ExecProfileID).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, reviewer_mode, exec_profile_id, project_id)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, opts.ReviewerMode, opts.ExecProfileID, opts.ProjectID).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.ExecProfileID = opts.ExecProfileID
+	t.ProjectID = opts.ProjectID
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
 	}
@@ -532,11 +564,12 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(reviewer_mode,'off'), exec_profile_id`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(reviewer_mode,'off'), exec_profile_id, project_id,
+COALESCE((SELECT project.name FROM projects project WHERE project.id=tasks.project_id),'')`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.ReviewerMode, &t.ExecProfileID); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.ReviewerMode, &t.ExecProfileID, &t.ProjectID, &t.ProjectName); err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil

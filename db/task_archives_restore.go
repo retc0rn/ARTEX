@@ -220,6 +220,16 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		taskRow["company_id"] = nil
 		warnings = append(warnings, fmt.Sprintf("task company %d has been deleted; company association skipped", companyID))
 	}
+	execProfileID, _ := jsonInt64(taskRow["exec_profile_id"])
+	if execProfileID > 0 && !rowExists(tx, "exec_profiles", execProfileID) {
+		taskRow["exec_profile_id"] = nil
+		warnings = append(warnings, fmt.Sprintf("exec profile %d has been deleted; restored on the default runner", execProfileID))
+	}
+	projectID, _ := jsonInt64(taskRow["project_id"])
+	if projectID > 0 && !rowExists(tx, "projects", projectID) {
+		taskRow["project_id"] = nil
+		warnings = append(warnings, fmt.Sprintf("project %d has been deleted; restored as unassigned", projectID))
+	}
 	for _, key := range []string{"llm_profile_id", "active_llm_profile_id"} {
 		profileID, _ := jsonInt64(taskRow[key])
 		if profileID > 0 && !rowExists(tx, "llm_profiles", profileID) {
@@ -329,6 +339,8 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
  llm_chain_revision=archived.llm_chain_revision,company_id=archived.company_id,parent_ref=archived.parent_ref,
  timeout_seconds=archived.timeout_seconds,plan_heartbeat_seconds=archived.plan_heartbeat_seconds,
  coverage_enabled=archived.coverage_enabled,pinned_at=archived.pinned_at,first_run_at=archived.first_run_at,
+ reviewer_mode=COALESCE(archived.reviewer_mode,'off'),exec_profile_id=archived.exec_profile_id,
+ project_id=archived.project_id,
  deadline_at=CASE WHEN archived.paused AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
                   ELSE archived.deadline_at END,
  deleted_at=NULL,archived_at=NULL,completed_at=archived.completed_at,
