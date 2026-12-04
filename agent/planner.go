@@ -26,9 +26,12 @@ import (
 // assets, judges whether the task goal is met, and emits 0..N exploration intents
 // into the frontier. It is the sole intent generator.
 type Planner struct {
-	runTimeout        time.Duration
-	settlementGrace   time.Duration
-	findingRecorder   FindingRecorder
+	runTimeout      time.Duration
+	settlementGrace time.Duration
+	findingRecorder FindingRecorder
+	// leadLister sweeps the task's unverified scanner leads each round (WS1
+	// §2.4); the block they render feeds verification intents. nil = off.
+	leadLister        plannerLeadLister
 	triage            TriageClient // advisory decision-model client (agent/triage.go); nil = off
 	prov              llm.Provider
 	model             string
@@ -642,6 +645,14 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// wrap-up round. Its agent-reported gap lines are framed with this message's env.
 	budgetRound := budgetRoundFrom(ctx)
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
+	// Scanner-lead sweep (WS1 §2.4): unverified leads on this task's assets
+	// are verification-intent candidates. The list is deterministic store
+	// data, envelope-framed; dispatch stays the planner's call.
+	if p.leadLister != nil {
+		if leads, lerr := p.leadLister(taskID, 25); lerr == nil {
+			situational += unverifiedLeadsBlock(leads, env)
+		}
+	}
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})

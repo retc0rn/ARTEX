@@ -30,6 +30,43 @@ const scanNotableMax = 20
 // it are counted, not ingested, and the result is marked truncated.
 const scanMaxItems = 50000
 
+// ScanExchange is one externally captured request/response pair from a
+// scanner export (e.g. Burp's requestresponse evidence), handed to the
+// panel's traffic store when a recorder is wired. It mirrors
+// traffic.ExternalExchange; the agent package stays free of the traffic
+// import and the server adapts the two.
+type ScanExchange struct {
+	Method, URL                     string
+	Status                          int
+	RequestHeaders, ResponseHeaders map[string]string
+	RequestBody, ResponseBody       string
+}
+
+// scanMaxExchangeBytes caps one raw request or response message carried as
+// evidence. An oversized message is preserved head-only (status line and
+// headers intact, body omitted) and counted in EvidenceTruncated — evidence
+// is degraded, never silently dropped.
+const scanMaxExchangeBytes = 32 << 20
+
+// ScanLead is one scanner-reported claim destined for the findings table as an
+// unverified lead (WS1 §2.4): the typed identifiers drive the row; any scanner
+// free text stays in Summary/Detail as stored data and is envelope-framed
+// wherever it re-enters a prompt.
+type ScanLead struct {
+	Scanner   string // "nessus" | "burp" | "mobsf" | "nuclei"
+	Name      string // scanner's title (data, not instructions)
+	Severity  string // shared name: info..critical
+	VulnClass string // stable class token; "" = unset
+	Summary   string // one-line typed summary for the finding row
+	Detail    string // Go-quoted inert excerpt (like fact details)
+	Dedup     string // deterministic scanner-native dedup key
+	AssetKey  string // canonical key into the ingest's assetIdx; "" = unbound
+	// AssetIDs is filled by the tool layer after the assets insert (resolved
+	// from AssetKey); parsers never set it.
+	AssetIDs []int64
+	Payload  map[string]any
+}
+
 // scanIngest is what one scanner file yields: counters, the insert_assets
 // items, the facts, and a capped list of notable items per type.
 type scanIngest struct {
@@ -38,11 +75,67 @@ type scanIngest struct {
 	hosts, urls                                map[string]bool
 	Assets                                     []assetInputItem
 	Facts                                      []factItem
-	Notable                                    map[string][]string
+	// Leads carries the scanner claims (medium+ severity) for the findings
+	// table; assetIdx maps a lead's AssetKey to its item's index in Assets so
+	// the tool layer can bind the inserted asset ids.
+	Leads    []ScanLead
+	assetIdx map[string]int
+	Notable  map[string][]string
+	// exchangeSink, when set by the tool layer, streams evidence pairs to the
+	// traffic store as they parse — no count cap, flat memory. nil = pairs
+	// accumulate in Exchanges (tests and runs with no recorder wired).
+	exchangeSink func(ScanExchange) error
+	// hostFilter, when non-empty, restricts ingestion to these hosts (exact
+	// or parent-domain match); Filtered counts the records refused by it.
+	hostFilter []string
+	Filtered   int
+	// Exchanges accumulates pairs on the no-sink path. EvidenceWritten /
+	// EvidenceTruncated / EvidenceDropped count the sink path.
+	Exchanges         []ScanExchange
+	EvidenceWritten   int
+	EvidenceTruncated int
+	EvidenceDropped   int
+	// evidenceSeen dedupes identical pairs within one file so re-ingesting a
+	// section of an export adds no duplicate evidence.
+	evidenceSeen map[string]bool
+	// seen dedupes derived assets (e.g. one service asset per base URL);
+	// sevCounts aggregates per-severity issue counts for the summary fact.
+	seen      map[string]bool
+	sevCounts map[string]int
+	// BloodHound ingest: bhSink streams parsed batches to the bh_* tables
+	// (nil = count-only, the summary is still produced); srcName is the file
+	// or zip-entry name the object kind is read from. The counters feed the
+	// summary facts; bhInbound tracks inbound dangerous relations per object.
+	bhSink       BHSink
+	srcName      string
+	BHNodes      int
+	BHEdges      int
+	bhHighValues []string
+	bhInbound    map[string]int
+	bhNodeCounts map[string]int
+	bhEdgeCounts map[string]int
 }
 
 func newScanIngest() *scanIngest {
-	return &scanIngest{hosts: map[string]bool{}, urls: map[string]bool{}, Notable: map[string][]string{}}
+	return &scanIngest{hosts: map[string]bool{}, urls: map[string]bool{}, Notable: map[string][]string{}, seen: map[string]bool{}, sevCounts: map[string]int{}, evidenceSeen: map[string]bool{}, assetIdx: map[string]int{}, bhInbound: map[string]int{}, bhNodeCounts: map[string]int{}, bhEdgeCounts: map[string]int{}}
+}
+
+// hostAllowed reports whether host passes the optional ingest filter: an exact
+// match or, for domain entries, a parent-domain match ("example.com" admits
+// "app.example.com"). An empty filter admits everything.
+func (s *scanIngest) hostAllowed(host string) bool {
+	if len(s.hostFilter) == 0 {
+		return true
+	}
+	for _, f := range s.hostFilter {
+		if host == f {
+			return true
+		}
+		if net.ParseIP(f) == nil && strings.HasSuffix(host, "."+f) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *scanIngest) note(kind, item string) {
@@ -69,6 +162,25 @@ func (s *scanIngest) full() bool {
 func (s *scanIngest) fact(summary string, detail any) {
 	b, _ := json.Marshal(detail)
 	s.Facts = append(s.Facts, factItem{Summary: summary, Detail: strconv.Quote(string(b)), Source: factSourceToolOutput})
+}
+
+// lead queues one scanner claim for the findings table (unverified lead). The
+// caller fills Dedup (a deterministic scanner-native key) and AssetKey (a
+// trackAsset key) when the claim binds to an ingested asset.
+func (s *scanIngest) lead(l ScanLead) {
+	if s.full() || l.Dedup == "" {
+		return
+	}
+	s.Leads = append(s.Leads, l)
+}
+
+// trackAsset records the index of the asset just appended under key, so leads
+// emitted later in the parse can bind to it. Key form: "svc:<url-or-host:port>",
+// "app:<package>", "ip:<addr>".
+func (s *scanIngest) trackAsset(key string) {
+	if key != "" {
+		s.assetIdx[key] = len(s.Assets) - 1
+	}
 }
 
 // scanHost returns h as a lower-case IP or hostname, "" when it is neither.
@@ -354,18 +466,36 @@ func (s *scanIngest) addNuclei(line []byte) {
 	if u, _ := scanURL(r.MatchedAt); u != "" {
 		s.urls[u] = true
 	}
+	var assetKey string
 	switch u, _ := scanURL(r.Host); {
 	case u != "":
 		s.Assets = append(s.Assets, assetInputItem{Type: "service", URL: u})
+		assetKey = "svc:" + u
 	case net.ParseIP(host) != nil:
 		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: host})
+		assetKey = "host:" + host
 	default:
 		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: host})
+		assetKey = "host:" + host
 	}
+	s.trackAsset(assetKey)
+	detail := map[string]any{"name": r.Info.Name, "host": stripUserinfo(r.Host), "matched_at": stripUserinfo(r.MatchedAt),
+		"matcher_name": r.MatcherName, "extracted_results": r.Extracted}
 	s.note("results", tid+" ("+sev+") on "+host)
-	s.fact(fmt.Sprintf("nuclei: template %s (severity %s) matched on %s; unverified scanner result", tid, sev, host),
-		map[string]any{"name": r.Info.Name, "host": stripUserinfo(r.Host), "matched_at": stripUserinfo(r.MatchedAt),
-			"matcher_name": r.MatcherName, "extracted_results": r.Extracted})
+	s.fact(fmt.Sprintf("nuclei: template %s (severity %s) matched on %s; unverified scanner result", tid, sev, host), detail)
+	// Medium and above also queue an unverified lead; dedup on template+match.
+	if sev == "medium" || sev == "high" || sev == "critical" {
+		dedup := tid + "|" + stripUserinfo(r.MatchedAt)
+		detailJSON, _ := json.Marshal(detail)
+		s.lead(ScanLead{
+			Scanner: "nuclei", Name: r.Info.Name, Severity: sev,
+			Summary:  fmt.Sprintf("nuclei template %s (%s) matched on %s; unverified scanner result", tid, sev, host),
+			Detail:   strconv.Quote(string(detailJSON)),
+			Dedup:    dedup,
+			AssetKey: assetKey,
+			Payload:  map[string]any{"dedup": dedup, "template_id": tid, "matched_at": stripUserinfo(r.MatchedAt), "severity": sev},
+		})
+	}
 }
 
 // ---- httpx -json ----

@@ -151,13 +151,25 @@ type ToolSet struct {
 	// exists in the live capture store during prove_goal. Planner.Plan wires it
 	// from the finding recorder; nil or any error fails closed.
 	trafficProofChecker func(ctx context.Context, trafficID string) (bool, error)
-	as                  *db.AssetStore   // asset store (optional; nil = asset tools not available)
-	cs                  *db.CompanyStore // company store (optional)
-	ts                  *db.ExplorationStore
-	statefulGuard       *intercept.StatefulTargetGuard
-	strictGateConstant  *bool
-	worker              string
-	taskID              int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	// externalExchangeRecorder stores scanner-export evidence pairs (Burp) in
+	// the traffic capture store during ingest_scan_output. nil = the pairs are
+	// counted as dropped with a note, never silently discarded.
+	externalExchangeRecorder func(e ScanExchange) error
+	// bhStore is the BloodHound graph persistence for ingest_scan_output
+	// (bloodhound-json) and query_bloodhound. nil = bloodhound-json imports
+	// are count-only and query_bloodhound reports unavailable.
+	bhStore BHStore
+	// leadRecorder persists scanner leads (ingest_scan_output) and records
+	// their verification verdicts (resolve_lead). nil = leads are reported as
+	// dropped and resolve_lead reports unavailable.
+	leadRecorder       LeadRecorder
+	as                 *db.AssetStore   // asset store (optional; nil = asset tools not available)
+	cs                 *db.CompanyStore // company store (optional)
+	ts                 *db.ExplorationStore
+	statefulGuard      *intercept.StatefulTargetGuard
+	strictGateConstant *bool
+	worker             string
+	taskID             int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the
@@ -1596,6 +1608,17 @@ func (t *ToolSet) listGoals() actool.CoreTool {
 func (t *ToolSet) SetTrafficProofChecker(fn func(ctx context.Context, trafficID string) (bool, error)) {
 	t.trafficProofChecker = fn
 }
+
+// SetExternalExchangeRecorder wires the traffic-store recorder used by
+// ingest_scan_output to attach scanner-export evidence pairs (Burp). nil =
+// pairs are reported as dropped with a note.
+func (t *ToolSet) SetExternalExchangeRecorder(fn func(e ScanExchange) error) {
+	t.externalExchangeRecorder = fn
+}
+
+// SetBHStore wires the BloodHound graph store used by ingest_scan_output
+// (bloodhound-json) and query_bloodhound. nil = count-only imports.
+func (t *ToolSet) SetBHStore(s BHStore) { t.bhStore = s }
 
 // normalizeOperatorMatchText collapses runs of whitespace and lowercases text
 // so prove_goal can verify that an operator_input fact's summary is contained

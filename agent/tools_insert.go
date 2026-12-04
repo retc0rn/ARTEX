@@ -729,6 +729,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.ingestBbot(),
 		// scanner output (nmap -oX) by path, without the raw output.
 		t.ingestScanOutput(),
+		// imported BloodHound graph slices (nodes/edges/stats).
+		t.queryBloodhound(),
+		// verdict on a scanner lead after a reproduction attempt.
+		t.resolveLead(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),

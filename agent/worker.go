@@ -62,6 +62,16 @@ type WebSearchOpts struct {
 
 type Worker struct {
 	findingRecorder FindingRecorder
+	// externalExchangeRecorder stores scanner-export evidence pairs (Burp) in
+	// the traffic capture store during ingest_scan_output. nil = the pairs are
+	// reported as dropped with a note.
+	externalExchangeRecorder func(e ScanExchange) error
+	// bhStore is handed to each run's ToolSet for BloodHound ingest and
+	// queries. nil = count-only imports, query_bloodhound unavailable.
+	bhStore BHStore
+	// leadRecorder is handed to each run's ToolSet for scanner-lead writes
+	// (ingest_scan_output) and verdicts (resolve_lead). nil = leads dropped.
+	leadRecorder LeadRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
 	triage      TriageClient
@@ -584,6 +594,9 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
+	tsx.SetExternalExchangeRecorder(w.externalExchangeRecorder)
+	tsx.SetBHStore(w.bhStore)
+	tsx.SetLeadRecorder(w.leadRecorder)
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
