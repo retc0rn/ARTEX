@@ -85,6 +85,9 @@ type Reviewer struct {
 	model    string
 	window   int
 	maxTurns int
+	// assessmentType is the task's WS5 engagement kind; its banner is appended
+	// to the review prompt. Empty = generic banner.
+	assessmentType string
 }
 
 // NewReviewer builds a reviewer on the given provider (the task router with
@@ -95,6 +98,10 @@ func NewReviewer(prov llm.Provider, model string, window, maxTurns int) *Reviewe
 	}
 	return &Reviewer{prov: prov, model: model, window: window, maxTurns: maxTurns}
 }
+
+// SetAssessmentType sets the task's WS5 engagement kind; its banner is
+// appended to the reviewer's system prompt ("" = generic).
+func (r *Reviewer) SetAssessmentType(t string) { r.assessmentType = t }
 
 // errReviewNoVerdict means the session ended without submit_review — the
 // engine treats it like any reviewer failure (fail open).
@@ -279,7 +286,7 @@ func (r *Reviewer) Review(ctx context.Context, packet ReviewPacket, nodes Review
 	submitted := false
 	env := newDataEnvelope()
 	body := renderSystem("reviewer", reviewerDefaultTmpl, WorkerVars{Now: nowStr()})
-	system := body + untrustedContentTail(body)
+	system := body + untrustedContentTail(body) + AssessmentBanner(r.assessmentType)
 	opts := agentcore.Options{
 		Provider:       r.prov,
 		SystemPrompt:   []string{system},

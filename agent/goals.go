@@ -118,14 +118,16 @@ const goalsStrictRetryPrompt = "You did not submit any goals through a structure
 // straight into it (the same managed tool the main agent uses to add goals at
 // runtime).
 func DecomposeGoals(ctx context.Context, prov llm.Provider, dataDir, goalText, desc string, as *db.AssetStore, ts *db.ExplorationStore, taskID int64, emit func(db.Activity)) ([]GoalSpec, error) {
-	return DecomposeGoalsWithProvider(ctx, prov, dataDir, goalText, desc, as, ts, taskID, false, 0, emit)
+	return DecomposeGoalsWithProvider(ctx, prov, dataDir, goalText, desc, as, ts, taskID, false, 0, "", emit)
 }
 
 // DecomposeGoalsWithProvider is the task-runtime variant used when a task has an
 // ordered provider chain. It preserves the same tools and write behavior while
 // letting the caller own provider selection/failover. maxTokens is the profile's
-// per-reply output cap (0 = send none).
-func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir, goalText, desc string, as *db.AssetStore, ts *db.ExplorationStore, taskID int64, nonStreaming bool, maxTokens int, emit func(db.Activity)) ([]GoalSpec, error) {
+// per-reply output cap (0 = send none). assessmentType is the task's WS5
+// engagement kind: its code-owned guidance block is appended after the rendered
+// prompt so the decomposer knows what "done" means for this type ("" = generic).
+func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir, goalText, desc string, as *db.AssetStore, ts *db.ExplorationStore, taskID int64, nonStreaming bool, maxTokens int, assessmentType string, emit func(db.Activity)) ([]GoalSpec, error) {
 	if prov == nil {
 		return nil, ErrGoalDecompositionNoProvider
 	}
@@ -158,6 +160,9 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
 	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
+	// WS5: the per-type guidance is code-owned and appended after the rendered
+	// (possibly DB-overridden) template, so an edited prompt can never drop it.
+	sys += assessmentDecompositionGuidance(assessmentType)
 	// set_constraints is always available (it does not depend on the asset store): the body
 	// already contains the "extract operation constraints before decomposing goals" step
 	// (wording editable on the agent edit page); here we only need to wire the tool.

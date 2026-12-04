@@ -72,6 +72,9 @@ type Worker struct {
 	// leadRecorder is handed to each run's ToolSet for scanner-lead writes
 	// (ingest_scan_output) and verdicts (resolve_lead). nil = leads dropped.
 	leadRecorder LeadRecorder
+	// assessmentType is the task's WS5 engagement kind; its banner is appended
+	// to the system prompt. Empty = generic banner.
+	assessmentType string
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
 	triage      TriageClient
@@ -169,6 +172,10 @@ func (w *Worker) SetConstraintInject(fn func() bool) { w.injectConstraints = fn 
 // frames it as data. The server renders it from outcome records; it is never
 // editable through the prompt UI.
 func (w *Worker) SetLessonsBlock(block string) { w.lessonsBlock = block }
+
+// SetAssessmentType sets the task's WS5 engagement kind; its banner is
+// appended to the worker's system prompt ("" = generic).
+func (w *Worker) SetAssessmentType(t string) { w.assessmentType = t }
 
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (w *Worker) wantConstraints() bool { return w.injectConstraints == nil || w.injectConstraints() }
@@ -661,6 +668,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
+	staticPart += AssessmentBanner(w.assessmentType)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
 	if w.wantConstraints() {
 		dynamicTail += constraintBlock(ts) // inject the operation constraints (if any) into the system prompt; the worker strictly obeys them during execution

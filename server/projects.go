@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -286,4 +287,64 @@ func writeProjectErr(w http.ResponseWriter, err error) {
 	default:
 		writeErr(w, http.StatusInternalServerError, err.Error())
 	}
+}
+
+// =====================================================================
+// Per-type exec-profile bindings (WS5 §6.2/§6.4)
+// =====================================================================
+
+// projectTypeProfiles serves the project's per-assessment-type exec profile
+// bindings as a map (assessment_type → exec_profile_id).
+func (s *Server) getProjectTypeProfiles(w http.ResponseWriter, r *http.Request) {
+	projectID := int64(atoiDefault(r.PathValue("id"), 0))
+	if projectID <= 0 || s.m.pg == nil {
+		writeErr(w, http.StatusBadRequest, "bad project id")
+		return
+	}
+	profiles, err := s.m.pg.Projects().ListProjectTypeProfiles(projectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"type_profiles": profiles})
+}
+
+// setProjectTypeProfile upserts one (project, assessment type) → exec profile
+// binding. exec_profile_id = 0 removes the binding.
+func (s *Server) setProjectTypeProfile(w http.ResponseWriter, r *http.Request) {
+	projectID := int64(atoiDefault(r.PathValue("id"), 0))
+	assessmentType := r.PathValue("type")
+	if projectID <= 0 || s.m.pg == nil {
+		writeErr(w, http.StatusBadRequest, "bad project id")
+		return
+	}
+	if !db.ValidAssessmentType(assessmentType) {
+		writeErr(w, http.StatusBadRequest, "assessment type must be one of: "+strings.Join(db.AssessmentTypes(), ", "))
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	var req struct {
+		ExecProfileID int64 `json:"exec_profile_id"`
+	}
+	if err := decode(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	store := s.m.pg.Projects()
+	var err error
+	if req.ExecProfileID == 0 {
+		err = store.DeleteProjectTypeProfile(projectID, assessmentType)
+	} else {
+		err = store.SetProjectTypeProfile(projectID, assessmentType, req.ExecProfileID)
+	}
+	if err != nil {
+		writeProjectErr(w, err)
+		return
+	}
+	profiles, err := store.ListProjectTypeProfiles(projectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"type_profiles": profiles})
 }

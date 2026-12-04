@@ -31,7 +31,10 @@ type Planner struct {
 	findingRecorder FindingRecorder
 	// leadLister sweeps the task's unverified scanner leads each round (WS1
 	// §2.4); the block they render feeds verification intents. nil = off.
-	leadLister        plannerLeadLister
+	leadLister plannerLeadLister
+	// assessmentType is the task's WS5 engagement kind; its banner is appended
+	// to the system prompt. Empty = generic banner.
+	assessmentType    string
 	triage            TriageClient // advisory decision-model client (agent/triage.go); nil = off
 	prov              llm.Provider
 	model             string
@@ -68,6 +71,10 @@ func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, 
 }
 
 func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
+
+// SetAssessmentType sets the task's WS5 engagement kind; its banner is
+// appended to the planner's system prompt ("" = generic).
+func (p *Planner) SetAssessmentType(t string) { p.assessmentType = t }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
 
@@ -656,7 +663,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystem(goal, p.workDir, taskDir) + frameLessonsBlock(p.lessonsBlock)
+	sysBody := plannerSystem(goal, p.workDir, taskDir) + frameLessonsBlock(p.lessonsBlock) + AssessmentBanner(p.assessmentType)
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)

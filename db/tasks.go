@@ -72,6 +72,10 @@ type Task struct {
 	// ("No project" in the UI). See docs/fork/DESIGN.md §5.
 	ProjectID   *int64 `json:"project_id,omitempty"`
 	ProjectName string `json:"project_name,omitempty"`
+	// AssessmentType is the WS5 engagement kind (webapp|api|external|internal|
+	// mobile|wireless|generic); it drives goal-decomposition guidance, the
+	// creation-time reviewer default and the project's per-type exec profile.
+	AssessmentType string `json:"assessment_type"`
 }
 
 // Reviewer gate modes (tasks.reviewer_mode, migration 0033).
@@ -234,6 +238,11 @@ type TaskCreateOptions struct {
 	// (when CompanyIDs is empty) and its default exec profile fills
 	// ExecProfileID (when nil). Validated against the projects table.
 	ProjectID *int64
+	// AssessmentType is the WS5 engagement kind; "" = 'webapp'. Validated
+	// against ValidAssessmentType. It picks the creation-time reviewer default
+	// (when ReviewerMode is unset) and the project's per-type exec profile
+	// (when ExecProfileID is nil and a project is set).
+	AssessmentType string
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -242,8 +251,16 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
 		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
 	}
+	if opts.AssessmentType == "" {
+		opts.AssessmentType = AssessmentWebapp
+	}
+	if !ValidAssessmentType(opts.AssessmentType) {
+		return nil, fmt.Errorf("invalid assessment type %q", opts.AssessmentType)
+	}
 	if opts.ReviewerMode == "" {
-		opts.ReviewerMode = ReviewerOff
+		// WS5 §6.6.3: the assessment type picks the creation-time reviewer
+		// default; an explicit ReviewerMode always wins.
+		opts.ReviewerMode = DefaultReviewerMode(opts.AssessmentType)
 	}
 	if !ValidReviewerMode(opts.ReviewerMode) {
 		return nil, fmt.Errorf("invalid reviewer mode %q", opts.ReviewerMode)
@@ -268,11 +285,21 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 		if len(opts.CompanyIDs) == 0 && project.CompanyID != nil {
 			opts.CompanyIDs = []int64{*project.CompanyID}
 		}
-		if opts.ExecProfileID == nil && project.DefaultExecProfileID != nil {
-			if _, err := d.ExecProfileUsable(*project.DefaultExecProfileID); err != nil {
-				return nil, fmt.Errorf("project default exec profile: %w", err)
+		if opts.ExecProfileID == nil {
+			// WS5: the per-type binding beats the project's flat default.
+			if typeProfile, err := d.Projects().ProjectTypeProfile(*opts.ProjectID, opts.AssessmentType); err != nil {
+				return nil, fmt.Errorf("project type profile: %w", err)
+			} else if typeProfile != nil {
+				opts.ExecProfileID = typeProfile
 			}
-			opts.ExecProfileID = project.DefaultExecProfileID
+			if opts.ExecProfileID == nil && project.DefaultExecProfileID != nil {
+				opts.ExecProfileID = project.DefaultExecProfileID
+			}
+			if opts.ExecProfileID != nil {
+				if _, err := d.ExecProfileUsable(*opts.ExecProfileID); err != nil {
+					return nil, fmt.Errorf("project exec profile: %w", err)
+				}
+			}
 		}
 	}
 	companyIDs, err := NormalizeTaskCompanyIDs(opts.CompanyIDs)
@@ -341,6 +368,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		PlanQuietMode:   quietMode,
 		CoverageEnabled: coverageEnabled,
 		ReviewerMode:    opts.ReviewerMode,
+		AssessmentType:  opts.AssessmentType,
 	}
 	rotate := false
 	if opts.LLMRotate != nil {
@@ -356,9 +384,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, reviewer_mode, exec_profile_id, project_id)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, opts.ReviewerMode, opts.ExecProfileID, opts.ProjectID).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, reviewer_mode, exec_profile_id, project_id, assessment_type)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, opts.ReviewerMode, opts.ExecProfileID, opts.ProjectID, opts.AssessmentType).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.ExecProfileID = opts.ExecProfileID
@@ -565,11 +593,11 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
 description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(reviewer_mode,'off'), exec_profile_id, project_id,
-COALESCE((SELECT project.name FROM projects project WHERE project.id=tasks.project_id),'')`
+COALESCE((SELECT project.name FROM projects project WHERE project.id=tasks.project_id),''), COALESCE(assessment_type,'webapp')`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.ReviewerMode, &t.ExecProfileID, &t.ProjectID, &t.ProjectName); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.ReviewerMode, &t.ExecProfileID, &t.ProjectID, &t.ProjectName, &t.AssessmentType); err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil
@@ -627,8 +655,12 @@ type TaskPatch struct {
 	// ExecProfileUsable; updateTask relies on the FK as backstop.
 	ExecProfileID    *int64
 	ClearExecProfile bool
-	ChangedBy        string
-	ClientIP         string
+	// AssessmentType retags the task's WS5 engagement kind; nil = leave
+	// unchanged. Validated by the caller (server) against ValidAssessmentType;
+	// updateTask relies on the column CHECK as backstop.
+	AssessmentType *string
+	ChangedBy      string
+	ClientIP       string
 }
 
 // UpdateTask applies a metadata patch and records target gate changes in task activity.
@@ -695,9 +727,10 @@ func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
 		WHEN $11::boolean THEN $12
 		WHEN $13::boolean THEN NULL
 		ELSE exec_profile_id
-	END
+	END,
+	assessment_type = CASE WHEN $14::boolean THEN $15 ELSE assessment_type END
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.ReviewerMode != nil, patch.ReviewerMode, patch.ExecProfileID != nil, patch.ExecProfileID, patch.ClearExecProfile && patch.ExecProfileID == nil))
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.ReviewerMode != nil, patch.ReviewerMode, patch.ExecProfileID != nil, patch.ExecProfileID, patch.ClearExecProfile && patch.ExecProfileID == nil, patch.AssessmentType != nil, patch.AssessmentType))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

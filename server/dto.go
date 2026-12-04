@@ -68,6 +68,7 @@ type TaskDTO struct {
 	ExecProfileID      *int64             `json:"exec_profile_id,omitempty"` // WS3 execution profile binding; nil = default runner
 	ProjectID          *int64             `json:"project_id,omitempty"`      // WS4 engagement project; nil = unassigned
 	ProjectName        string             `json:"project_name,omitempty"`    // WS4 project label
+	AssessmentType     string             `json:"assessment_type"`           // WS5 engagement kind (webapp|api|external|internal|mobile|wireless|generic)
 	TargetGate         bool               `json:"target_gate"`               // approval gate for asset targets, opt-in, editable mid-run
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
@@ -179,6 +180,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		ExecProfileID:      t.ExecProfileID,
 		ProjectID:          t.ProjectID,
 		ProjectName:        t.ProjectName,
+		AssessmentType:     t.AssessmentType,
 		TargetGate:         t.targetGate.Load(),
 	}
 }

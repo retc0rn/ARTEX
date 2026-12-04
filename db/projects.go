@@ -443,3 +443,77 @@ func (s *ProjectStore) SetTaskProject(taskID int64, projectID *int64) (previous 
 	}
 	return previous, nil
 }
+
+// =====================================================================
+// Per-type exec-profile bindings (WS5, docs/fork/DESIGN.md §6.2)
+// =====================================================================
+
+// ProjectTypeProfile returns the exec profile bound to (project, assessment
+// type), or nil when no row exists. Task creation consults it before the
+// project's flat default_exec_profile_id.
+func (s *ProjectStore) ProjectTypeProfile(projectID int64, assessmentType string) (*int64, error) {
+	var id int64
+	err := s.db.QueryRow(`SELECT exec_profile_id FROM project_type_profiles
+		WHERE project_id=$1 AND assessment_type=$2`, projectID, assessmentType).Scan(&id)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+// ListProjectTypeProfiles returns the project's whole per-type binding map
+// (assessment_type → exec_profile_id).
+func (s *ProjectStore) ListProjectTypeProfiles(projectID int64) (map[string]int64, error) {
+	rows, err := s.db.Query(`SELECT assessment_type, exec_profile_id FROM project_type_profiles
+		WHERE project_id=$1 ORDER BY assessment_type`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var t string
+		var id int64
+		if err := rows.Scan(&t, &id); err != nil {
+			return nil, err
+		}
+		out[t] = id
+	}
+	return out, rows.Err()
+}
+
+// SetProjectTypeProfile upserts one (project, assessment type) → exec profile
+// binding. Both endpoints are validated here so callers need no pre-checks.
+func (s *ProjectStore) SetProjectTypeProfile(projectID int64, assessmentType string, execProfileID int64) error {
+	if !ValidAssessmentType(assessmentType) {
+		return fmt.Errorf("invalid assessment type %q", assessmentType)
+	}
+	project, err := s.GetProject(projectID)
+	if err != nil {
+		return err
+	}
+	if project == nil {
+		return ErrProjectNotFound
+	}
+	if _, err := s.db.ExecProfileUsable(execProfileID); err != nil {
+		return fmt.Errorf("exec profile: %w", err)
+	}
+	_, err = s.db.Exec(`INSERT INTO project_type_profiles(project_id, assessment_type, exec_profile_id)
+		VALUES ($1,$2,$3)
+		ON CONFLICT (project_id, assessment_type) DO UPDATE SET exec_profile_id=$3`,
+		projectID, assessmentType, execProfileID)
+	return err
+}
+
+// DeleteProjectTypeProfile drops one binding; a missing row is not an error.
+func (s *ProjectStore) DeleteProjectTypeProfile(projectID int64, assessmentType string) error {
+	if !ValidAssessmentType(assessmentType) {
+		return fmt.Errorf("invalid assessment type %q", assessmentType)
+	}
+	_, err := s.db.Exec(`DELETE FROM project_type_profiles WHERE project_id=$1 AND assessment_type=$2`,
+		projectID, assessmentType)
+	return err
+}

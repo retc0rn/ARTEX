@@ -74,6 +74,7 @@ type Task struct {
 	ExecProfileID        *int64                 `json:"exec_profile_id,omitempty"` // WS3 execution profile binding; nil = default runner
 	ProjectID            *int64                 `json:"project_id,omitempty"`      // WS4 engagement project; nil = unassigned
 	ProjectName          string                 `json:"project_name,omitempty"`    // WS4 project label for list/badge rendering
+	AssessmentType       string                 `json:"assessment_type"`           // WS5 engagement kind (webapp|api|external|internal|mobile|wireless|generic)
 	CoverageEnabled      bool                   `json:"coverage_enabled"`          // asset coverage feature switch (fixed at creation, on by default)
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
@@ -1073,6 +1074,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		ExecProfileID:   pt.ExecProfileID,
 		ProjectID:       pt.ProjectID,
 		ProjectName:     pt.ProjectName,
+		AssessmentType:  pt.AssessmentType,
 		CoverageEnabled: pt.CoverageEnabled,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
@@ -1154,6 +1156,9 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	task.PlanQuietMode = updated.PlanQuietMode
 	task.ReviewerMode = updated.ReviewerMode
 	task.ExecProfileID = updated.ExecProfileID
+	if updated.AssessmentType != "" {
+		task.AssessmentType = updated.AssessmentType
+	}
 	wasTargetGateEnabled := task.targetGate.Load()
 	task.targetGate.Store(updated.TargetGate)
 	if wasTargetGateEnabled && !updated.TargetGate {

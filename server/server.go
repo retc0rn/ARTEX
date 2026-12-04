@@ -901,6 +901,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/projects/{id}", perm.Authenticated, s.updateProject)
 	s.handle(mux, "DELETE /api/projects/{id}", perm.Authenticated, s.deleteProject)
 	s.handle(mux, "POST /api/tasks/{id}/project", perm.Authenticated, s.moveTaskProject)
+	s.handle(mux, "GET /api/projects/{id}/type-profiles", perm.Authenticated, s.getProjectTypeProfiles)
+	s.handle(mux, "PUT /api/projects/{id}/type-profiles/{type}", perm.Authenticated, s.setProjectTypeProfile)
 	s.handle(mux, "GET /api/exec-route-rules", perm.Authenticated, s.listExecRouteRules)
 	s.handle(mux, "PUT /api/exec-route-rules", perm.Authenticated, s.putExecRouteRule)
 	s.handle(mux, "DELETE /api/exec-route-rules/{prefix}", perm.Authenticated, s.deleteExecRouteRule)
@@ -1945,6 +1947,7 @@ type createTaskReq struct {
 	ReviewerMode         string   `json:"reviewer_mode,omitempty"`     // WS2 reviewer gate: off (default) | on-failure | always
 	ExecProfileID        *int64   `json:"exec_profile_id,omitempty"`   // WS3 execution profile binding; omitted/null = default runner
 	ProjectID            *int64   `json:"project_id,omitempty"`        // WS4 engagement project; inherits its company + default exec profile when unset
+	AssessmentType       string   `json:"assessment_type,omitempty"`   // WS5 engagement kind; omitted/empty = webapp
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -2016,6 +2019,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	if req.AssessmentType != "" && !db.ValidAssessmentType(req.AssessmentType) {
+		writeErr(w, 400, "assessment_type must be one of: "+strings.Join(db.AssessmentTypes(), ", "))
+		return
+	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -2027,6 +2034,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		ReviewerMode:    req.ReviewerMode,
 		ExecProfileID:   req.ExecProfileID,
 		ProjectID:       req.ProjectID,
+		AssessmentType:  req.AssessmentType,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrProjectNotFound) {

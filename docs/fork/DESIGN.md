@@ -476,11 +476,101 @@ web/src/app/(main)/function/tasks/       project filter + new-task default
 
 ## 6. WS5 — Assessment types
 
-- `tasks.assessment_type` (webapp | external | internal | mobile | wireless | …) driving:
-  goal-decomposition template, activated skill subset, reviewer strictness defaults, and the
-  WS3 default execution profile.
-- Asset vocabulary extensions (`mobile_app`, `ssid`, `ad_object`) via migration; coverage
-  graph learns per-type coverage rules.
+### 6.1 What exists (verified against the tree)
+
+- A task is a goal string + scope; there is no assessment-type concept. Goal
+  decomposition runs `agent.DecomposeGoalsWithProvider` (server/goals.go:438) →
+  `renderSystem("goals", goalsDefaultTmpl, GoalsVars{...})`. The built-in template
+  (`agent/goals.go:21`) is webapp-flavored.
+- Prompts: `renderSystem(agentKey, def, vars)` (agent/prompt.go:58) prefers the
+  DB-seeded per-agentKey template (`agent_prompts`, global — **not per task**) over
+  the built-in default, and callers append code-owned tails AFTER the render. That
+  tail pattern is exactly where per-type guidance belongs: a DB-edited template can
+  never suppress it, and an old seeded template missing a new template variable
+  stays valid.
+- Skills: filesystem registry per agent (server/assembly.go:50-64), filtered by the
+  GLOBAL `agent_skill_visibility(agent_id, skill_name, enabled)` table
+  (db/config.go). There is no per-task or per-type skill gating.
+- Assets: `assets.type` CHECK is a fixed list
+  ('root_domain','ip','subdomain','app','service','endpoint', schema.sql:43); the
+  DSL type map mirrors it (db/asset_dsl.go:32). The row already carries
+  mobile-flavored fields (bundle_id, app_name) under type 'app'.
+- Reviewer: `tasks.reviewer_mode` (WS2, migration 0033): off | on-failure | always.
+- Exec routing (WS3): per-intent payload → task binding (tasks.exec_profile_id) →
+  argv rules → default. Task creation already inherits
+  `projects.default_exec_profile_id` when the caller didn't pick one.
+
+### 6.2 Model (migration 0036)
+
+- `tasks.assessment_type TEXT NOT NULL DEFAULT 'webapp'` with a CHECK over the v1
+  enum (see 6.6 for the locked list). Existing rows migrate to 'webapp' — that
+  preserves today's behavior, which is webapp-shaped.
+- `project_type_profiles(project_id BIGINT REFERENCES projects(id) ON DELETE
+  CASCADE, assessment_type TEXT, exec_profile_id BIGINT REFERENCES
+  exec_profiles(id) ON DELETE CASCADE, UNIQUE(project_id, assessment_type))` — the
+  "configure the execution profile of each sub-assessment type at project setup"
+  ask. Task creation resolves the exec profile as: explicit pick →
+  project_type_profiles[task.assessment_type] → projects.default_exec_profile_id →
+  none. This stacks with WS3's runtime resolution (per-intent payload and argv
+  rules still win at run time; this is only the task's binding).
+- `assets.type` CHECK extended with 'mobile_app', 'ssid', 'ad_object' (Postgres
+  needs DROP CONSTRAINT + re-ADD; the DSL type map gains the same entries).
+
+### 6.3 Behavior wiring
+
+- **Goal decomposition**: `DecomposeGoalsWithProvider` gains an assessmentType
+  param; after renderSystem it appends a code-owned per-type guidance block
+  (`agent/assess_types.go`): what "done" means for the type, the asset vocabulary
+  to register, the must-cover classes (e.g. internal → AD enumeration, lateral
+  movement, privilege escalation, BloodHound data; mobile → static + dynamic +
+  transport; wireless → SSID survey, handshake capture, rogue AP).
+- **Planner / worker prompts**: a short type banner appended the same way, so
+  lead-triage and intent phrasing stay type-aware mid-run.
+- **Reviewer defaults**: task creation maps type → reviewer_mode ONLY when the
+  caller left it unset (see 6.6). The reviewer prompt also gets the type banner so
+  its coverage check is type-aware.
+- **Skills**: new skill directories per type (e.g. `internal-pentest`,
+  `mobile-assessment`, `wireless-assessment`) shipped in the managed skills dir —
+  the workflow knowledge lives in SKILL.md as Mitchell wants. The type banner names
+  the recommended skills for the task's type. Hard per-type tool gating is NOT in
+  v1 (see 6.6).
+- **Coverage**: the coverage ledger's risk-area vocabulary gains per-type rule sets
+  in a follow-up; v1 only records the type and exposes it to the reviewer.
+
+### 6.4 API + UI
+
+- `createTaskReq.assessment_type`, `TaskDTO.assessment_type`, PATCH-able while the
+  task is created/done/failed/timeout (same rule as the project move).
+- `GET/PUT /api/projects/{id}/type-profiles` (map assessment_type →
+  exec_profile_id).
+- Task create sheet: type select (defaults to 'webapp'); task overview card shows
+  the type; project edit dialog gets a per-type exec-profile editor.
+
+### 6.5 File-level plan
+
+- `db/migrations/0036_assessment_types.sql`; `db/tasks.go` (column, options,
+  patch, validation); `db/projects.go` (type-profile CRUD); `db/assets.go` /
+  `db/asset_dsl.go` (new types); `db/task_archives_restore.go` (carry
+  assessment_type; FK-guard warning for the new table not needed — profiles live
+  under projects).
+- `agent/assess_types.go` (type registry: enum, guidance blocks, reviewer-mode
+  defaults); `agent/goals.go` + `server/goals.go` (pass the type through);
+  planner/worker/reviewer prompt tails.
+- `server/server.go` (create/patch/DTO), `server/projects.go` (type-profile
+  endpoint); `server/exec_router.go` (creation-time resolution only).
+- Web: create-task sheet, task overview, project dialog; `types.ts` / `api.ts`.
+
+### 6.6 Decisions (locked 2026-12-04)
+
+1. v1 enum: webapp, api, external, internal, mobile, wireless, generic — fixed
+   CHECK constraint (like reviewer_mode); existing rows migrate to 'webapp'.
+2. Skills: prompt-level guidance + new per-type skill directories; NO hard
+   per-type tool gating in v1.
+3. Reviewer defaults: task creation maps internal/external → on-failure,
+   everything else → off; applies only when the caller left reviewer_mode unset,
+   always overridable per task.
+4. Per-type guidance blocks are code-owned constants (`agent/assess_types.go`)
+   appended after the prompt render; never DB-seeded.
 
 ## 7. WS6 — Scanner control plane
 
