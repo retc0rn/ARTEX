@@ -28,9 +28,11 @@ type taskAgentBundle struct {
 	plannerRuntime *taskLLMRuntime
 	workerRuntime  *taskLLMRuntime
 	mainRuntime    *taskLLMRuntime
+	reviewRuntime  *taskLLMRuntime
 	pl             *agent.Planner
 	wk             *agent.Worker
 	main           *agent.MainAgent
+	rv             *agent.Reviewer
 }
 
 type llmAuditProfile struct {
@@ -871,9 +873,14 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work: real-time course correction on running work by a human
+	// Reviewer (WS2): one-shot intent vetting on its own role binding, so a
+	// stronger model can review cheap workers. Read-only tools; the engine
+	// applies the verdict.
+	reviewRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "reviewer"}
+	rv := agent.NewReviewer(reviewRuntime, "task-router", reviewRuntime.CompactionWindow(), 0)
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
-		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,
+		mainRuntime: mainRuntime, reviewRuntime: reviewRuntime, pl: pl, wk: wk, main: main, rv: rv,
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle

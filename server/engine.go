@@ -166,6 +166,9 @@ type Engine struct {
 	// (for example an exhausted failover chain) — there is no global-pair fallback.
 	resolve              func(t *Task) (*agent.Planner, *agent.Worker)
 	resolveAuthoritative bool
+	// resolveReviewer returns the task's reviewer agent (WS2); nil = gate off
+	// for this task. Wired once at startup beside resolve.
+	resolveReviewer func(t *Task) intentReviewer
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
@@ -1642,6 +1645,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	case reason == harness.ReasonTimeout:
 		state = "exhausted"
 		log.Printf("[worker %s] intent %d ran out of time (exhausted), wrote back %s after settling", name, intent.ID, wrote)
+	}
+	// Reviewer gate (WS2): the reviewer vets the finished run before it settles
+	// and may send it back ("open") or escalate it to the operator ("paused").
+	// Fails open — a reviewer error settles the earned state.
+	if e.shouldReview(t, name, state, wrote) {
+		state = e.reviewBeforeSettle(ectx, t, intent, state, wrote)
 	}
 	var stateErr error
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
