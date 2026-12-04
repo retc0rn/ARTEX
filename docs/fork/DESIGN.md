@@ -206,30 +206,273 @@ web/                                      task settings toggle
 
 ## 4. WS3 — SSH execution profiles
 
-- **Backend seam:** implement `sandbox.Backend` (`sandbox/runner.go`: Exec/Kill/Delete/Ping/
-  WorkerCount/Recover) as `SSHBackend` in the runner. `ExecRequest` (argv/workdir/env/timeout)
-  maps directly onto an SSH session.
-- **Profile model** (two scopes, matching Mitchell's workflow):
-  - *Global profiles* — external Kali VM (static public IP), GPU hashcat server, Mac+iPhone
-    mobile rig; each optionally with an upstream HTTP proxy (the Squid egress) injected via
-    `ExecRequest.Env`.
-  - *Project profiles* — per-client internal VMs, several per project; bound to assessment
-    types at project setup (external → kali-external, internal → client VM, …).
-- **Routing:** default profile per assessment type (WS5 field), argv-prefix overrides
-  (`hashcat` → gpu profile), per-intent override from the planner with operator approval.
-- **Audit/logging gap (the hard part):** SSH execution bypasses the MITM proxy, so traffic
-  evidence isn't captured automatically. Design: per-profile policy — (a) route remote egress
-  through the Squid/egress proxy where possible, (b) capture a full SSH transcript
-  (stdin/stdout/stderr + timing) into the activity log regardless, (c) mark findings from
-  unproxied profiles with an evidence-coverage flag so reports are honest about what's traced.
+Goal: let agents run commands on remote machines (external Kali VM, GPU hashcat box,
+per-client internal VMs, Mac+iPhone rig) instead of the local worker container, with
+profile routing, full transcripts, and honest evidence-coverage flags.
+
+### 4.1 Seam (verified against the tree)
+
+Exec path today: tool call → `agent.ExecInSandbox` (`agent/sandbox.go`) →
+`SandboxExecutor.Runner` (interface `agent.SandboxRunner`, one method
+`Exec(ctx, taskID, sandbox.ExecRequest)`) → `*sandbox.Client` → HTTP → artex-runner →
+`sandbox.Backend` (docker/kubernetes). Kill/Delete/Health ride `server.SandboxClient`.
+
+WS3 inserts a **routing SandboxRunner in the panel** — no artex-runner changes, no
+worker image changes:
+
+```
+agent.ExecInSandbox
+  └─ ProfileRouter (implements agent.SandboxRunner + Kill/Delete/Health)
+       ├─ resolve(taskID, argv) → profile
+       │    ├─ profile.kind == ssh  → SSHRunner.Exec (x/crypto/ssh, in-panel)
+       │    └─ profile.kind == local → default *sandbox.Client (today's path)
+       └─ Kill/Delete fan out to every runner that has state for taskID
+```
+
+`golang.org/x/crypto v0.59.0` is already in go.mod; SFTP adds `github.com/pkg/sftp`.
+
+### 4.2 Profile model
+
+`exec_profiles` table (migration 0034):
+
+| column | notes |
+| --- | --- |
+| id, name | unique name shown in UI (`kali-external`, `gpu-hashcat`, `client-a-vm`) |
+| kind | `ssh` now; `local` reserved for the default runner pseudo-profile |
+| host, port, user | SSH endpoint |
+| auth_kind | `key` (private key stored AES-GCM under data dir, like other secrets) or `password` (same store) |
+| host_key | pinned SSH host public key (TOFU on first connect, then enforced) |
+| remote_root | remote workspace root, e.g. `/opt/artex/tasks` |
+| upstream_proxy | optional `http://squid:3128` injected as HTTP(S)_PROXY env on every exec |
+| concurrency | max simultaneous exec sessions (WorkerCount semantics) |
+| enabled | disabled profile fails closed at resolve time |
+| created_at / updated_at | |
+
+Task binding: `tasks.exec_profile_id` (NULL = default local runner). Project-level
+per-assessment-type bindings land with WS4/WS5; until then the task field + global
+argv rules carry the workflow.
+
+### 4.3 Routing rules (resolution order, first hit wins)
+
+1. **Per-intent override** — `intents.payload.exec_profile` set by the planner via a
+   `route_exec_profile` tool call; requires operator approval (activity ask) when it
+   differs from the task binding. (Locked: planner-driven routing rule.)
+2. **Task binding** — `tasks.exec_profile_id`.
+3. **Global argv-prefix rules** — `exec_route_rules` table (prefix → profile_id);
+   seeded example `hashcat` → GPU profile. Longest-prefix match on argv[0] basename.
+4. **Default** — the configured artex-runner client (today's behavior).
+
+Resolution failures (profile disabled, SSH down) fail closed: the tool call errors
+and `OnUnavailable` pauses the task, same as runner-unavailable today.
+
+### 4.4 SSHRunner
+
+- One `ssh.Client` per profile with keepalive + reconnect; per-exec `ssh.Session`.
+- argv → safely quoted `sh -c` line (single-quote escaping); Workdir maps under
+  `remote_root/<taskID>/…` (never escapes the root); Env merged after
+  `sandbox.FilterPanelEnv`, then profile env (upstream proxy) appended.
+- stdout/stderr capped at `sandbox.MaxOutputBytes` per stream; exit code, duration,
+  and timeout mapped onto `sandbox.ExecResponse` so agents see zero difference.
+- Kill(taskID): close all live sessions of the task (remote process group gets
+  SIGHUP; shell started with `setsid`-style group so children die too).
+- Delete(taskID): `rm -rf remote_root/<taskID>`.
+- Concurrency: per-profile semaphore; excess calls block until a slot frees
+  (matches docker WorkerCount behavior).
+- Host key: pinned; mismatch = hard error, never auto-accept.
+
+### 4.5 Workspace sync
+
+Remote hosts don't share the panel task dir. Sync policy (per profile):
+
+- **push-on-first-exec**: SFTP mirror of the task workspace (cap 256 MiB, skip
+  `traffic/` and `.git`) to `remote_root/<taskID>/` before the first exec of a run.
+- **pull-after-exec**: pull changed files back so evidence lands in the panel task
+  workspace (same cap, same skips).
+- Explicit `sync_workspace` agent tool for large one-off transfers (wordlists TO the
+  GPU box, loot FROM the Kali box).
+
+### 4.6 Evidence, logging, honesty
+
+- Every SSH exec writes a transcript record (argv, env keys, timing, stdout/stderr
+  hash + truncated body) into the task activity log — the MITM proxy never sees this
+  traffic, so the transcript is the audit trail.
+- Findings recorded from an intent that ran any unproxied SSH exec get
+  `evidence_coverage='transcript-only'` (vs. proxied runs) so reports state what's
+  traced; where a profile has an upstream Squid, the proxy log remains the network
+  evidence and the flag stays clean.
+- SSH secrets never enter prompts/activity: auth material stays in the secret store;
+  transcripts scrub env values.
+
+### 4.7 API + UI
+
+- `GET/POST /api/exec-profiles`, `PATCH/DELETE /api/exec-profiles/{id}`,
+  `POST /api/exec-profiles/{id}/test` (SSH ping + remote `uname -a`).
+- System settings: profile list + editor (name, host, user, key upload, proxy,
+  concurrency, enabled), test button with latency + remote uname.
+- Task creation + task overview: execution profile select (default / a profile).
+- Global argv rules editor (simple table: prefix → profile).
+
+### 4.8 File-level plan
+
+```
+db/migrations/0034_exec_profiles.sql     exec_profiles, exec_route_rules,
+                                         tasks.exec_profile_id
+db/exec_profiles.go       + _test.go     CRUD + routing queries
+agent/ssh_runner.go       + _test.go     SSHRunner (session lifecycle, caps, kill)
+agent/exec_router.go      + _test.go     ProfileRouter + resolution order
+agent/ssh_sync.go         + _test.go     SFTP push/pull + sync_workspace tool
+server/exec_profiles.go   + _test.go     REST API + test endpoint + secret store
+server/sandbox.go                        install ProfileRouter as SandboxRunner
+cmd/artex/main.go                        wire router behind WithSandbox
+web/                                     settings page section + task selects
+```
+
+### 4.9 Decisions (locked 2026-12-04)
+
+- Auth: key and password both supported; both live in the existing secret store,
+  never written to prompts, transcripts, or activity logs.
+- Workspace sync: push-on-first-exec + pull-after-exec with 256 MiB caps
+  (`traffic/`, `.git` excluded) + explicit `sync_workspace` tool for big transfers.
+- Planner per-intent override requires operator approval when it differs from the
+  task binding. (locked 2026-12-03)
+- Host keys: TOFU on first connect (shown in UI for verification), strict pin
+  afterwards; mismatch is a hard error.
 
 ## 5. WS4 — Project segregation
 
-- New `projects` entity above tasks: owns scope defaults, execution-profile bindings, reports,
-  artifact root (`data/projects/<slug>/` with task workspaces beneath).
-- Decide early: per-project asset-graph namespace vs. global graph with project filters
-  (schema-wide decision; namespace is safer for client confidentiality).
-- UI: project switcher; all task/traffic/report views scoped to the active project.
+Goal: one engagement = one **project**. Projects group tasks, own scope defaults and
+execution-profile defaults, and give the UI a hard context switch so client data from one
+engagement never surfaces inside another. Reporting later rolls up per project.
+
+### 5.1 Current scoping model (verified against the tree)
+
+- `companies` + `company_scope`: the global client registry. `assets.company_id` is
+  attributed from company scope rules (domain → IP/CIDR → ICP precedence) or set
+  explicitly (`recomputeAttributionTx`, `db/companies.go`). Scope mutations serialize on
+  advisory lock `7337741003`.
+- `tasks`: top-level work unit, 1:1 with `explorations`. Already carries a singular
+  `tasks.company_id` (FK, ON DELETE SET NULL) **plus** multi-company association via
+  `task_scope(kind='company')` (`insertTaskCompanies` copies the company inventory into
+  `task_asset_links` at creation).
+- `findings.task_id` is nullable; the global findings list filters by company through a
+  `task_scope` join. `traffic_evidence_snapshots` are global rows referenced from findings
+  (`finding_traffic_bindings`); raw traffic blobs live under the traffic archive dir.
+- Disk: task workspaces at `<dataDir>/tasks/<taskID>/` (`taskSandboxRunInfo`,
+  `server/sandbox.go:95`); scan imports stage under `<taskDir>/main/imports/`; the
+  workspace file manager (`server/workspace.go`) serves over workDir; cold archives go to
+  `data/archives/tasks` (+ optional S3 via `archivestore/`).
+- Reports (`report/`) render per task from the exploration graph; no cross-task rollup
+  exists yet.
+- Web: sidebar entries in `web/src/navigation/sidebar/sidebar-items.ts`; client-side
+  persistence in `web/src/stores/preferences/`; task surfaces under
+  `app/(main)/function/{tasks,findings,assets,traffic,workspace}`.
+
+### 5.2 Project model
+
+`projects` table (migration 0035):
+
+| column | notes |
+| --- | --- |
+| id, name | `nkey` unique normalized name (same pattern as companies) |
+| slug | filesystem-safe, unique; used for the artifact root |
+| company_id | nullable FK → companies (ON DELETE SET NULL); the client this engagement belongs to |
+| description | free text, operator-only |
+| default_exec_profile_id | nullable FK → exec_profiles (ON DELETE SET NULL); new tasks inherit it (WS3 binding stays overridable per task) |
+| artifact_root | optional override directory for report/export output; empty = `<workspace_dir>/exports/` |
+| workspace_dir | relative workspace root under the data dir, `projects/<client-slug>/<slug>`, frozen at creation so renames never move data underneath a running engagement |
+| status | `active` / `archived`; archived projects are read-only in the UI and hidden from the switcher default |
+| created_at / updated_at | |
+
+`tasks.project_id` (nullable FK → projects, ON DELETE SET NULL) + index
+`(project_id, created_at DESC) WHERE deleted_at IS NULL`. NULL = unassigned ("No project"
+group in the UI); a task can be moved between projects with PATCH. Per-assessment-type
+profile bindings (external → Kali, internal → client VM) land with WS5 on top of this —
+for WS4 the single project default + the WS3 task binding + argv rules carry the workflow.
+
+### 5.3 Segregation semantics
+
+- **Grouping, not multi-tenancy.** One ARTEX instance is one operator/team; projects are an
+  organizational and contamination boundary, not an ACL. The global `assets`/`companies`
+  attribution engine is unchanged — cross-client mixing is already prevented there by
+  company scope ownership, and namespacing that engine per project would fork
+  `recomputeAttributionTx`, `ResolveCompany`, asset DSL and intercept matching for no
+  real-world gain.
+- **Everything the operator sees is project-scoped.** Task list, dashboard, findings,
+  traffic, imports and workspace views filter to the active project; an explicit "All
+  projects" view remains for cross-engagement search. Server side, list endpoints gain a
+  `project_id` filter param; no existing response shape changes.
+- **Task creation inherits the project context.** Creating a task inside a project sets
+  `project_id`, inherits `company_id` (both the singular field and the
+  `task_scope(kind='company')` association, operator-approved because the operator set up
+  the project), and defaults `exec_profile_id` from the project when the task doesn't name
+  one explicitly.
+- **Findings/traffic/report queries scope through the task.** Findings already carry
+  `task_id`; project filtering is a join through `tasks.project_id` — no schema change on
+  findings, traffic or evidence tables.
+- **Disk layout nests under the project.** Task workspaces live at
+  `data/projects/<client-slug>/<project-slug>/tasks/<id>/`, where client-slug derives from
+  the project's company (projects without a company use `_no-client`). The resolved root is
+  stored on the project row (`projects.workspace_dir`) at creation so a later company
+  rename or re-link never silently moves data; moving a task between projects physically
+  moves its workspace (task must be stopped; see §5.6). Unassigned tasks keep the legacy
+  flat `data/tasks/<id>/`. Project-level outputs (report bundles, exports) go to
+  `artifact_root` (empty = `<workspace_dir>/exports/`).
+
+### 5.4 API + UI
+
+- `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}`. Delete is blocked while
+  tasks reference the project unless `?detach=true` (sets their `project_id` NULL).
+- `GET /api/tasks?project_id=` filter; task create/PATCH accept `project_id`;
+  `GET /api/projects/{id}/summary` (task counts by status, finding counts by severity) for
+  the project header.
+- Web: project switcher in the sidebar header (persisted in the preferences store);
+  `function/projects` list + detail page (scope/company, default exec profile, artifact
+  root, task list, archive action); new-task dialog defaults to the active project;
+  dashboard and function pages show an active-project badge.
+
+### 5.5 File-level plan
+
+```
+db/migrations/0035_projects.sql          projects table, tasks.project_id + index
+db/projects.go            + _test.go     CRUD, nkey/slug validation, summary query
+db/tasks.go                              project_id threading, create-time inheritance
+server/projects.go        + _test.go     REST API + detach semantics
+server/taskdir.go         + _test.go     taskDataDir resolver (project-nested vs flat),
+                                         workspace move on project change
+server/sandbox.go, engine.go, manager.go, finding_retest_sandbox.go,
+  ask_operator.go, task_archive_package.go, workspace.go,
+  agent/chat.go, agent/worker.go           route every task-workspace path through
+                                           the resolver
+server/tasks (handlers)                  project_id filter + create/patch wiring
+web/src/stores/preferences               activeProjectId persistence
+web/src/navigation/sidebar               project switcher
+web/src/app/(main)/function/projects/    list + detail pages
+web/src/app/(main)/function/tasks/       project filter + new-task default
+```
+
+### 5.6 Decisions (locked 2026-12-04)
+
+1. **Asset graph: global + project filters.** Projects group tasks; the companies/assets
+   attribution engine is unchanged. Cross-client isolation stays a company-scope property;
+   segregation is enforced at the view/report layer through `tasks.project_id`. A client
+   can have many projects (`projects.company_id` is 1:N from companies), so project
+   filtering is always by `project_id` and never inferred from company — findings, traffic
+   and asset views treat company and project as independent filter dimensions.
+2. **Existing tasks: unassigned.** `tasks.project_id` backfills NULL; the UI groups them
+   under "No project" and they can be moved with PATCH. No invented default project.
+3. **Project default exec profile ships now.** `projects.default_exec_profile_id` applies
+   at task creation when the task doesn't name one; WS3 task bindings, per-intent routing
+   and argv rules still take precedence in that order. Per-assessment-type bindings are
+   WS5's job.
+4. **Disk layout nests under `projects/<client-slug>/<slug>/tasks/<id>/`.** The client
+   level comes from the project's company (`_no-client` when unset). The resolved relative
+   root is frozen into `projects.workspace_dir` at creation. All task-workspace path
+   construction routes through one resolver (`server.taskDataDir`): sandbox RunInfo,
+   engine kill sweep, SSH sync roots, finding-retest sandbox, chat uploads, imports
+   staging, archives and the workspace file manager. Moving a task to a different project
+   (or assigning an unassigned task) requires the task stopped, then moves the directory
+   and updates the row in one API call; unassigning moves it back to `data/tasks/<id>/`.
+   SSH remotes are unaffected (remote root keys on taskID, which never changes).
 
 ## 6. WS5 — Assessment types
 
