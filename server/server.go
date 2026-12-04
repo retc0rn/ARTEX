@@ -867,6 +867,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/task-archives/delete/batch", perm.Authenticated, s.deleteTaskArchivesBatch)
 	s.handle(mux, "GET /api/tasks/{id}/coverage", perm.Authenticated, s.taskCoverage)
 	s.handle(mux, "GET /api/tasks/{id}/coverage-graph", perm.Authenticated, s.taskCoverageGraph)
+	// scanner-export imports (WS1 §2.3): upload+parse server-side, list history
+	s.handle(mux, "POST /api/tasks/{id}/imports", perm.Authenticated, s.importScanExport)
+	s.handle(mux, "GET /api/tasks/{id}/imports", perm.Authenticated, s.listScanImports)
 	s.handle(mux, "GET /api/tasks/{id}/asset-refs", perm.Authenticated, s.taskAssetRefs)
 	s.handle(mux, "POST /api/tasks/{id}/assets", perm.Authenticated, s.attachTaskAssets)
 	s.handle(mux, "DELETE /api/tasks/{id}/assets/{assetID}", perm.Authenticated, s.detachTaskAsset)

@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
@@ -809,6 +810,28 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	if s.m.traffic != nil {
 		wk.SetGateTraffic(s.m.traffic)
+		// Scanner-export evidence (Burp request/response pairs) attaches to the
+		// same capture store as proxy traffic, so it is searchable and bindable.
+		tr := s.m.traffic
+		wk.SetExternalExchangeRecorder(func(e agent.ScanExchange) error {
+			return tr.RecordExternal(traffic.ExternalExchange{
+				Method:          e.Method,
+				URL:             e.URL,
+				Status:          e.Status,
+				RequestHeaders:  e.RequestHeaders,
+				RequestBody:     e.RequestBody,
+				ResponseHeaders: e.ResponseHeaders,
+				ResponseBody:    e.ResponseBody,
+			})
+		})
+	}
+	if s.m.pg != nil {
+		// BloodHound imports persist to the bh_* tables; query_bloodhound reads
+		// them back for the agents.
+		wk.SetBHStore(s.m.pg)
+		// Scanner leads (nessus/burp/mobsf/nuclei medium+) persist as
+		// unverified findings rows; resolve_lead records the verdicts.
+		wk.SetLeadRecorder(leadStore{d: s.m.pg})
 	}
 	wk.SetWebSearch(s.webSearchFor("worker"))
 	wk.SetConstraintInject(s.constraintInjectWorker) // operation-constraint injection into the worker (configurable, on by default)
@@ -824,6 +847,14 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // operation-constraint injection into the planner (configurable, on by default)
+	// Scanner-lead sweep: each planning round lists the task's unverified
+	// scanner leads so the planner dispatches verification intents for them.
+	if s.m.pg != nil {
+		pg := s.m.pg
+		pl.SetLeadLister(func(taskID int64, limit int) ([]db.LeadRow, error) {
+			return pg.UnverifiedLeads(taskID, limit)
+		})
+	}
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
