@@ -42,6 +42,7 @@ export interface Task {
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
+  reviewer_mode?: "off" | "on-failure" | "always" | string; // reviewer agent gate: off = no review; on-failure = review failed/empty/write runs; always = review every terminal worker run
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.

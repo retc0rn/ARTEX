@@ -684,6 +684,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardContent>
       </Card>
       <TaskInterceptRulesCard taskId={taskId} />
+      <ReviewerModeCard taskId={taskId} />
       {coverage && coverage.enabled && (coverage.scope_rows > 0 || (coverage.gaps?.length ?? 0) > 0) && (
         <Card>
           <CardHeader>
@@ -1085,6 +1086,106 @@ const TASK_RULE_KIND_OPTIONS: { value: AssetInterceptKind; label: string; placeh
 const TASK_RULE_KIND_LABEL: Record<AssetInterceptKind, string> = Object.fromEntries(
   TASK_RULE_KIND_OPTIONS.map((o) => [o.value, o.label]),
 ) as Record<AssetInterceptKind, string>;
+
+// ReviewerModeCard lets the operator decide when the reviewer agent vets a worker's terminal run before
+// the intent settles: never (off), only runs that failed / wrote nothing / produced findings (on-failure),
+// or every terminal run (always). Read and write go through api.task / api.setTaskReviewerMode, with the
+// same task-switch and superseded-request guards as the target-gate switch.
+function ReviewerModeCard({ taskId }: { taskId: string }) {
+  const [mode, setMode] = React.useState<string | undefined>(undefined);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState("");
+  const taskIdRef = React.useRef(taskId);
+  taskIdRef.current = taskId;
+  const requestRef = React.useRef(0);
+
+  const load = React.useCallback(async () => {
+    if (taskIdRef.current !== taskId) return;
+    const request = ++requestRef.current;
+    setErr("");
+    try {
+      const task = await api.task(taskId);
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      // A backend that omits the field reads as "off" (the storage default), never as unknown.
+      setMode(typeof task.reviewer_mode === "string" && task.reviewer_mode ? task.reviewer_mode : "off");
+    } catch (e) {
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setMode(undefined);
+      setErr((e as Error).message);
+    }
+  }, [taskId]);
+
+  React.useEffect(() => {
+    setMode(undefined);
+    setErr("");
+    setBusy(false);
+    void load();
+  }, [load]);
+
+  async function change(next: string) {
+    const request = ++requestRef.current;
+    setBusy(true);
+    setErr("");
+    try {
+      const task = await api.setTaskReviewerMode(taskId, next);
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setMode(typeof task.reviewer_mode === "string" && task.reviewer_mode ? task.reviewer_mode : "off");
+    } catch (e) {
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setErr((e as Error).message);
+    } finally {
+      if (taskIdRef.current === taskId && requestRef.current === request) setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ShieldCheckIcon className="size-4 text-violet-500" /> {t("Reviewer agent")}
+          <span className="text-muted-foreground text-xs font-normal">
+            {t("(vets a worker's terminal run before the intent settles; a redo re-queues the intent with guidance)")}
+          </span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+          <NativeSelect
+            size="sm"
+            value={mode ?? "off"}
+            disabled={busy || mode === undefined}
+            onChange={(e) => void change(e.target.value)}
+          >
+            <NativeSelectOption value="off">{t("Off — no review")}</NativeSelectOption>
+            <NativeSelectOption value="on-failure">
+              {t("On failure — review failed / empty / finding runs")}
+            </NativeSelectOption>
+            <NativeSelectOption value="always">{t("Always — review every terminal run")}</NativeSelectOption>
+          </NativeSelect>
+          <span className="text-muted-foreground text-xs">
+            {mode === undefined
+              ? err
+                ? t("The reviewer mode could not be read.")
+                : t("Reading the reviewer mode…")
+              : mode === "off"
+                ? t("Worker runs settle without review.")
+                : mode === "on-failure"
+                  ? t(
+                      "Runs that failed, wrote nothing, or produced findings are reviewed before settling; redo guidance is handed back to the worker.",
+                    )
+                  : t("Every terminal worker run is reviewed before settling. This costs one extra model call per run.")}
+          </span>
+          {mode === undefined && err && (
+            <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => void load()}>
+              <RefreshCwIcon className="size-3.5" /> {t("Retry")}
+            </Button>
+          )}
+          {err && mode !== undefined && <span className="text-xs text-red-500">{err}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
 
 // TaskInterceptRulesCard manages "task-level asset intercept / allow rules" on the task detail overview:
 // list + add + inline edit + delete + enable toggle. Rules apply to this task only and never enter the global table.
