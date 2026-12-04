@@ -62,6 +62,25 @@ type Task struct {
 	// situation view (the scope field is still kept). company associations (task_scope kind=company)
 	// are unrelated to this switch and never affected. See db/task_scope.go.
 	CoverageEnabled bool `json:"coverage_enabled"`
+	// ReviewerMode gates the WS2 reviewer agent: off (default) | on-failure |
+	// always. See docs/fork/DESIGN.md §3.3.
+	ReviewerMode string `json:"reviewer_mode"`
+}
+
+// Reviewer gate modes (tasks.reviewer_mode, migration 0033).
+const (
+	ReviewerOff       = "off"
+	ReviewerOnFailure = "on-failure"
+	ReviewerAlways    = "always"
+)
+
+// ValidReviewerMode reports whether s is a known reviewer gate mode.
+func ValidReviewerMode(s string) bool {
+	switch s {
+	case ReviewerOff, ReviewerOnFailure, ReviewerAlways:
+		return true
+	}
+	return false
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -197,6 +216,9 @@ type TaskCreateOptions struct {
 	// caller task itself holds operator-approved links to; with no task caller
 	// nothing is auto-approved (#841, review 6154399166).
 	CompanyScopeCallerID int64
+	// ReviewerMode is the WS2 reviewer gate; "" = off (default). Must validate
+	// against ValidReviewerMode when set.
+	ReviewerMode string
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -204,6 +226,12 @@ type TaskCreateOptions struct {
 func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOptions) (*Task, error) {
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
 		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
+	}
+	if opts.ReviewerMode == "" {
+		opts.ReviewerMode = ReviewerOff
+	}
+	if !ValidReviewerMode(opts.ReviewerMode) {
+		return nil, fmt.Errorf("invalid reviewer mode %q", opts.ReviewerMode)
 	}
 	companyIDs, err := NormalizeTaskCompanyIDs(opts.CompanyIDs)
 	if err != nil {
@@ -270,6 +298,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
 		PlanQuietMode:   quietMode,
 		CoverageEnabled: coverageEnabled,
+		ReviewerMode:    opts.ReviewerMode,
 	}
 	rotate := false
 	if opts.LLMRotate != nil {
@@ -285,9 +314,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, reviewer_mode)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, opts.ReviewerMode).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
@@ -491,11 +520,11 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(reviewer_mode,'off')`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.ReviewerMode); err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil
@@ -543,8 +572,12 @@ type TaskPatch struct {
 	PlanQuietMode *bool
 	// TargetGate flips the per-task target-gate opt-in; nil = leave unchanged.
 	TargetGate *bool
-	ChangedBy  string
-	ClientIP   string
+	// ReviewerMode switches the WS2 reviewer gate (off|on-failure|always);
+	// nil = leave unchanged. Validated by the caller (server) against
+	// ValidReviewerMode; updateTask relies on the column CHECK as backstop.
+	ReviewerMode *string
+	ChangedBy    string
+	ClientIP     string
 }
 
 // UpdateTask applies a metadata patch and records target gate changes in task activity.
@@ -605,9 +638,10 @@ func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
 	END,
 	plan_quiet_mode = CASE WHEN $5::boolean THEN $6 ELSE plan_quiet_mode END,
 	target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END,
-	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END
+	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END,
+	reviewer_mode = CASE WHEN $9::boolean THEN $10 ELSE reviewer_mode END
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate))
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.ReviewerMode != nil, patch.ReviewerMode))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

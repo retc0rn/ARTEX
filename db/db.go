@@ -271,6 +271,10 @@ var builtinAgents = []builtinAgent{
 		{"ProxyAddr", "Recorded proxy address (drives the if/else dual wording)", "127.0.0.1:8080", "runtime"},
 		{"WorkerName", "Worker self-identifier (optional)", "worker-1", "runtime"},
 	}, false, nil},
+	// Reviewer (WS2): vets a finished worker intent before it settles
+	// (accept/redo/escalate) and gates finding promotion. Not part of the
+	// execution loop by itself — the engine invokes it per task.reviewer_mode.
+	{"reviewer", "Reviewer", "reviewer", "Vets a finished worker intent before it settles: accept, redo with guidance, or escalate; gates the findings the run reported.", nil, false, nil},
 	// Auto: built-in "platform operations" agent. Does not join the pentest
 	// orchestration loop; driven from the chat page, operates the platform with tools.
 	{"auto", "Auto", "assistant", "Platform operations assistant: manages tasks (create/view/pause/hint) and assets with tools, and can create/modify skills, custom tools, and MCP.", nil, false, nil},

@@ -142,16 +142,67 @@ pg-backed tests for the API and lead→intent flow (`*_pg_test.go` convention).
 
 ## 3. WS2 — Reviewer agent
 
-- **Insertion point:** `server/engine.go`, after worker write-back, before the graph-change
-  debounce wakes the planner. Reviewer reads intent + worker trace + produced writes
-  (read-only tool set) and returns `accept | redo(guidance) | escalate`.
-- **redo** re-queues the intent with the guidance attached (the `steerBox` mechanism is the
-  plumbing precedent); **escalate** surfaces to the operator via the existing approval/SSE path.
-- **Finding gate:** `addFinding` above a severity threshold routes through the reviewer before
-  the finding becomes visible as confirmed; cheap-worker/strong-reviewer model tiering uses
-  `llmpool` role profiles (System → LLM already supports per-role profiles).
-- Budget-aware: reviewer calls count against task budgets; a `reviewer=off|on-failure|always`
-  task setting controls cost.
+### 3.1 Role and insertion point
+
+New built-in agent key `reviewer` (seeded like goals/planner/worker, prompt editable via
+`BuiltinPromptSeeds`). Insertion point: `server/engine.go runIntent`, after the worker's
+terminal state is computed and **before** `SettleIntentClaim` + `NotifyDone` — the review
+decides what the intent settles into:
+
+- `accept` → settle as the worker earned (done/exhausted/blocked); apply per-finding verdicts.
+- `redo(guidance)` → settle back to `open` with the guidance written into the intent payload
+  (`review_guidance`, plus a `review_redos` counter, cap 2). The worker resumes its prior
+  transcript on re-claim; the guidance rides in the rendered intent block. Cap reached →
+  escalate instead.
+- `escalate` → settle `paused` + operator-handoff activity (the `askOperatorActivity`
+  precedent), so a human decides.
+
+Chat-continuation runs (`runDetachedIntent`, worker name `chat`) are never reviewed — they
+are already human-supervised.
+
+### 3.2 Reviewer construction
+
+`agent/reviewer.go`: a `Reviewer` (provider = `taskLLMRuntime{agentKey:"reviewer"}`, so a
+stronger model can be bound per-role while workers run cheap). One-shot agentcore session,
+**read-only tools only** (`review_node_detail`, `review_finding_detail`), plus the terminal
+`submit_review` tool that captures the structured verdict. No Bash, no WebFetch, no writes —
+the engine applies every state change.
+
+Input is a deterministic **review packet** rendered in Go (never model-shaped): intent
+payload, terminal state, write counts, this intent's facts/assets/findings with evidence
+excerpts, and a bounded trace digest (last N activity summaries). All target-derived text is
+data-envelope framed and Go-quoted per invariant 1.
+
+`submit_review(verdict, reason, guidance, finding_verdicts[])` where each finding verdict is
+`{finding_id, verdict: verified|needs_work|false_positive, note}`. On `accept` the engine
+promotes explicitly-verified findings via the existing `db.SetFindingVerification`
+(verified / unverified+note / false_positive); unmentioned findings stay unverified. A review
+that ends without `submit_review`, or any reviewer LLM error, **fails open**: the intent
+settles as earned, findings stay unverified, and an activity records the skipped gate.
+
+### 3.3 Trigger policy and budget
+
+Task setting `tasks.reviewer_mode` (migration 0033): `off` (default) | `on-failure` |
+`always`. on-failure reviews when the run settled non-done, wrote zero nodes, or reported
+findings (the finding gate); always reviews every pool-worker run. Reviewer usage counts
+against the task budget via `BudgetLedger.Record` as the llmrec usage sink, and is tracked by
+`BeginLLMCall`/`EndLLMCall` like planner/worker calls. Reviewer activities are emitted with
+`Worker="reviewer"`, `Kind="review"` so the transcript shows verdicts inline.
+
+### 3.4 File-level plan
+
+```
+agent/reviewer.go            + _test.go   Reviewer, packet renderer, submit_review capture
+agent/promptcatalog.go                    reviewer seed in BuiltinPromptSeeds
+db/migrations/0033_reviewer_mode.sql      tasks.reviewer_mode
+db/tasks.go                               Task.ReviewerMode threading
+db/review.go               + _test.go     packet queries (writes/findings by intent),
+                                           ReopenIntentWithGuidance
+server/engine_review.go    + _test.go     runIntent gate, redo/escalate, fail-open
+server/task_llm.go                        reviewerRuntime + resolver wiring
+server/dto.go, task update handler        reviewer_mode in task API
+web/                                      task settings toggle
+```
 
 ## 4. WS3 — SSH execution profiles
 
