@@ -54,6 +54,9 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// ExecProfileID is a per-intent WS3 routing override (planner rule with
+	// operator approval); nil = the task binding / argv rules / default decide.
+	ExecProfileID *int64
 }
 
 type sandboxCtxKey struct{}
@@ -113,6 +116,10 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		Env:          sandbox.FilterPanelEnv(env),
 		ScopeDomains: info.ScopeDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
+		// Panel-resident runners only (WS3): the workspace sync source and a
+		// per-intent profile override. The artex-runner HTTP contract ignores both.
+		LocalTaskDir:  info.TaskDir,
+		ExecProfileID: info.ExecProfileID,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	// A run deadline or task cancellation says nothing about runner health.

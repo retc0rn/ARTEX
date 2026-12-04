@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -61,6 +62,7 @@ type Server struct {
 	isolation     IsolationStatus
 	sandboxMode   string
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
+	execRouter    *ExecRouter   // WS3 profile router wrapping sandboxClient; nil when no sandbox client
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
@@ -225,6 +227,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		o(s)
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
+	// WS3: wrap the runner client with the execution-profile router so execs
+	// bound to an SSH profile never leave the panel over the runner HTTP API.
+	if s.sandboxClient != nil && s.sandboxMode == sandbox.ModeRequired {
+		router := NewExecRouter(s.sandboxClient, m.pg)
+		router.OnTranscript = s.recordExecTranscript
+		router.OnSyncNote = s.recordExecSyncNote
+		s.execRouter = router
+		s.sandboxClient = router
+	}
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
@@ -878,6 +889,15 @@ func (s *Server) apiRoutes() *apiMux {
 	// scanner-export imports (WS1 §2.3): upload+parse server-side, list history
 	s.handle(mux, "POST /api/tasks/{id}/imports", perm.Authenticated, s.importScanExport)
 	s.handle(mux, "GET /api/tasks/{id}/imports", perm.Authenticated, s.listScanImports)
+	// execution profiles (WS3 §4.7): SSH targets agents can be routed to
+	s.handle(mux, "GET /api/exec-profiles", perm.Authenticated, s.listExecProfiles)
+	s.handle(mux, "POST /api/exec-profiles", perm.Authenticated, s.createExecProfile)
+	s.handle(mux, "PATCH /api/exec-profiles/{id}", perm.Authenticated, s.updateExecProfile)
+	s.handle(mux, "DELETE /api/exec-profiles/{id}", perm.Authenticated, s.deleteExecProfile)
+	s.handle(mux, "POST /api/exec-profiles/{id}/test", perm.Authenticated, s.testExecProfile)
+	s.handle(mux, "GET /api/exec-route-rules", perm.Authenticated, s.listExecRouteRules)
+	s.handle(mux, "PUT /api/exec-route-rules", perm.Authenticated, s.putExecRouteRule)
+	s.handle(mux, "DELETE /api/exec-route-rules/{prefix}", perm.Authenticated, s.deleteExecRouteRule)
 	s.handle(mux, "GET /api/tasks/{id}/asset-refs", perm.Authenticated, s.taskAssetRefs)
 	s.handle(mux, "POST /api/tasks/{id}/assets", perm.Authenticated, s.attachTaskAssets)
 	s.handle(mux, "DELETE /api/tasks/{id}/assets/{assetID}", perm.Authenticated, s.detachTaskAsset)
@@ -1904,6 +1924,7 @@ type createTaskReq struct {
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
 	ReviewerMode         string   `json:"reviewer_mode,omitempty"`     // WS2 reviewer gate: off (default) | on-failure | always
+	ExecProfileID        *int64   `json:"exec_profile_id,omitempty"`   // WS3 execution profile binding; omitted/null = default runner
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -1984,6 +2005,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		LLMRotate:       req.LLMRotate,
 		TargetGate:      req.TargetGate,
 		ReviewerMode:    req.ReviewerMode,
+		ExecProfileID:   req.ExecProfileID,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {

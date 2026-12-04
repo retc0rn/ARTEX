@@ -68,10 +68,11 @@ type Task struct {
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
-	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
-	ReviewerMode         string                 `json:"reviewer_mode"`          // WS2 reviewer gate (off|on-failure|always), editable mid-run
-	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
+	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"`    // planner heartbeat trigger interval (seconds)
+	PlanQuietMode        bool                   `json:"plan_quiet_mode"`           // planner quiet-mode switch (#86), editable mid-run
+	ReviewerMode         string                 `json:"reviewer_mode"`             // WS2 reviewer gate (off|on-failure|always), editable mid-run
+	ExecProfileID        *int64                 `json:"exec_profile_id,omitempty"` // WS3 execution profile binding; nil = default runner
+	CoverageEnabled      bool                   `json:"coverage_enabled"`          // asset coverage feature switch (fixed at creation, on by default)
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
 	Store                *pgdb.ExplorationStore `json:"-"`
@@ -1067,6 +1068,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		PlanQuietMode:   pt.PlanQuietMode,
 		ReviewerMode:    pt.ReviewerMode,
+		ExecProfileID:   pt.ExecProfileID,
 		CoverageEnabled: pt.CoverageEnabled,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
@@ -1147,6 +1149,7 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	// planning round (edge or heartbeat) already respects the new value.
 	task.PlanQuietMode = updated.PlanQuietMode
 	task.ReviewerMode = updated.ReviewerMode
+	task.ExecProfileID = updated.ExecProfileID
 	wasTargetGateEnabled := task.targetGate.Load()
 	task.targetGate.Store(updated.TargetGate)
 	if wasTargetGateEnabled && !updated.TargetGate {
