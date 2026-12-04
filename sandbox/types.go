@@ -78,6 +78,15 @@ type ExecRequest struct {
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
 
+	// LocalTaskDir is the panel-side task workspace path. It is used only by
+	// panel-resident runners (WS3 SSH profiles) for workspace sync; the
+	// artex-runner HTTP contract ignores it.
+	LocalTaskDir string `json:"local_task_dir,omitempty"`
+
+	// ExecProfileID is a per-intent WS3 routing override consumed by the
+	// panel-side ExecRouter; the artex-runner HTTP contract ignores it.
+	ExecProfileID *int64 `json:"exec_profile_id,omitempty"`
+
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
 	droppedScope []string
