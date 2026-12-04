@@ -415,6 +415,12 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
 	"api-recon": {"pentest", "worker"},
+	// WS5 per-type playbooks (docs/fork/DESIGN.md §6.3): visible to the
+	// executor roles; the assessment-type banner in the prompts names the one
+	// relevant to the task.
+	"internal-pentest":    {"pentest", "worker"},
+	"mobile-assessment":   {"pentest", "worker"},
+	"wireless-assessment": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
