@@ -2,8 +2,7 @@
 
 This document is the design baseline for the ARTEX fork (`retc0rn/ARTEX`). It records the six
 workstreams, what upstream already provides, the seam each workstream builds on, and the order
-of implementation. Section 2 (ingestion v2) is detailed to buildable level; the others are
-architectural direction to be detailed when their turn comes.
+of implementation. All sections are detailed to buildable level.
 
 Design invariants — every workstream must preserve these upstream properties:
 
@@ -574,6 +573,138 @@ web/src/app/(main)/function/tasks/       project filter + new-task default
 
 ## 7. WS6 — Scanner control plane
 
-- Thin MCP adapter servers in front of Burp (Montoya/REST), Nessus (REST), MobSF (REST);
-  registered in System → MCP, health-tracked by the existing `mcp_health` machinery.
-- No core changes; deliver as a separate small repo per adapter plus docs.
+Goal: let agents drive deterministic scanners (Nessus, Burp, MobSF) through a small,
+stable tool surface, with results landing in the task workspace and flowing through the
+WS1 ingestion machinery — coverage without spending tokens on what a scanner does better.
+
+### 7.1 What exists (verified against the tree)
+
+- MCP registry: `mcp_servers` table (schema.sql:883) — name, transport CHECK
+  (`stdio`|`http`|`sse`), command/args/env for stdio (env carries secrets), url for
+  http/sse, enabled, insecure, timeout_seconds, plus health columns
+  (last_connect_at/ok/err). REST CRUD lives in db/config.go; registered servers appear
+  in System → MCP and are health-tracked.
+- Visibility: per-agent visibility (`AgentVisible(agentID, "mcp")`) plus skill gating —
+  a server named in any visible skill's `mcps:` frontmatter is deferred and locked until
+  that skill loads (server/assembly.go:74-88). This is exactly the delivery mechanism for
+  scanner tooling: adapter tools only appear when the agent loads the scanner skill.
+- Ingestion is done (WS1): `ingest_scan_output` + the imports API turn nessus-xml /
+  burp-xml|json / mobsf-json files into assets, facts and unverified leads. WS6 only has
+  to get those files into the task workspace — nothing new is needed downstream.
+
+### 7.2 Architecture
+
+```
+worker/planner
+  └─ MCP tools (skill-gated by the scanner-bridge skill)
+       └─ scanner adapter (thin MCP server, separate process or host)
+            └─ scanner REST API (Nessus :8834, burp-rest-api :8090, MobSF :8000)
+```
+
+- Adapters are **thin MCP servers**, one per scanner, translating a small stable tool
+  surface onto the scanner's native REST API. No ARTEX core changes; an adapter is
+  registered in System → MCP like any other server and is health-tracked there.
+- **Transport**: `http` preferred — the scanner usually lives on another host (the Kali
+  VM, the Nessus box) and the adapter can sit next to it; `stdio` remains supported for
+  same-host deployments.
+- **Credentials**: scanner URL + API key are adapter-side configuration. For stdio
+  deployments they ride `mcp_servers.env` (the existing secret-carrying column); for
+  http deployments they live in the adapter's own env and never touch ARTEX. Adapters
+  never receive ARTEX API credentials and never call back into ARTEX.
+- **Delivery pattern**: worker calls `start_scan` → polls `scan_status` →
+  `fetch_results` → the raw report lands in the task workspace → worker calls WS1
+  `ingest_scan_output` (or the operator uses the Imports tab). Leads stay `unverified`;
+  the planner sweep + reviewer loop (WS1/WS2) takes it from there.
+- **fetch_results two modes**: when the adapter shares a filesystem with the worker
+  (stdio or same-host http), it writes the report to a worker-supplied `dest_path`
+  directly; otherwise it returns the report body (base64, chunked past a size
+  threshold) and the worker writes the file itself.
+- **Evidence preservation**: the scanner's raw output is always saved verbatim first —
+  adapters never filter, summarize or truncate what the scanner produced. Any filtering
+  (e.g. the Burp host filter) is a *derived view* written alongside the raw file, never
+  a reason to drop data.
+
+### 7.3 Common tool surface
+
+Same tool names across adapters where the scanner supports them:
+
+| tool | semantics |
+| --- | --- |
+| `adapter_info` | scanner version, license/edition, export capability |
+| `list_scans` | recent scans with handles, states, targets |
+| `start_scan(...)` | launch; returns a scan handle; scanner-specific spec args |
+| `scan_status(handle)` | state + progress |
+| `stop_scan(handle)` | cancel/abort |
+| `fetch_results(handle, format, dest_path?)` | raw report into the workspace |
+
+Launch is side-effecting: the scanner-bridge skill instructs agents to confirm the
+target is in scope before calling `start_scan`, and MCP tool calls pass through the
+same approval surface as other agent tools (invariant 2).
+
+### 7.4 Per-scanner specifics
+
+**nessus-mcp** — Nessus 10.x REST (`:8834`): `POST /scans` launch, `GET /scans/{id}`
+status, `POST /scans/{id}/export` → poll → download `.nessus` v2 XML → WS1 `nessus-xml`
+reader. Extra tools: `list_policies` / `list_templates` so an agent can pick a scan
+policy. **Trial/Essentials fallback**: export is license-gated; when the export endpoint
+is refused, the adapter reconstructs a `.nessus`-shaped document from the read
+endpoints (`GET /scans/{id}`, `/scans/{id}/hosts/{h}`, `/hosts/{h}/plugins/{p}`) — the
+approach `setuidloot/nessus-export` (MIT) is verified to use against Nessus 10.12.1 —
+so a trial license still yields ingestible output.
+
+**burp-mcp** — Burp Suite Pro. Control-path options (decision pending, §7.7): (a) the
+community `burp-rest-api` shim (archived but reported working with 2025.x, headless,
+REST on :8090) — fastest to v1; (b) a Montoya extension exposing the same surface
+in-process — the modern, maintained route; (c) Burp Suite DAST (Enterprise) GraphQL —
+a different product, only if that is the deployment. Either way the adapter emits Burp
+XML/JSON site map + issues → WS1 `burp-xml`/`burp-json` readers. `fetch_results`
+supports an optional **host filter** (Mitchell's ask): the filtered export is written
+alongside the full one, and the full raw export is always preserved. v1 covers
+scan/status/stop/results; proxy-history pull is a v2 candidate.
+
+**mobsf-mcp** — MobSF REST v1 (`:8000`, `Authorization` API key): `POST /api/v1/upload`
+(multipart; the adapter takes a workspace file path and streams it), `/api/v1/scan`,
+`/api/v1/report_json` → WS1 `mobsf-json` reader; `/api/v1/scans` backs `list_scans`;
+`download_pdf` kept as a raw evidence attachment. v1 is static analysis only; the
+dynamic endpoints (`dynamic/start_analysis`, `android/adb_command`, `frida/*`) are a v2
+candidate aligned with the mobile-assessment skill.
+
+### 7.5 Agent-facing workflow
+
+New managed skill `scanner-bridge` with `mcps: [nessus-mcp, burp-mcp, mobsf-mcp]` so
+adapter tools stay locked until the skill loads. The skill teaches the loop: check
+`adapter_info` → confirm scope → `start_scan` → poll `scan_status` → `fetch_results`
+into the task workspace → `ingest_scan_output` → leads stay unverified and flow through
+the planner sweep and reviewer gate. The per-type guidance blocks (WS5) name the
+relevant scanner per assessment type (external/internal → Nessus; webapp/api → Burp;
+mobile → MobSF), and the planner's coverage check can propose a "run baseline scan"
+intent when an assessment starts with no imports of the matching kind — subject to the
+normal approval gates, never automatic.
+
+### 7.6 Repo layout
+
+Separate small repo per adapter (as sketched), each self-contained with its own README
+(config, System → MCP registration snippet, health check):
+
+```
+retc0rn/nessus-mcp
+retc0rn/burp-mcp
+retc0rn/mobsf-mcp
+```
+
+In this fork: `skills/scanner-bridge/SKILL.md`, this document, and a
+`docs/fork/scanners.md` operator guide (deploy adapter → register → health check → run).
+
+### 7.7 Decisions
+
+- **locked**: Burp adapter targets the `burp-rest-api` shim first (headless REST on
+  :8090, works with 2025.x); a Montoya extension is the v2 upgrade path
+  (locked 2026-12-04).
+- **locked**: adapters are implemented in Python with FastMCP — fastest to write for
+  REST wrappers, ubiquitous on pentest boxes (locked 2026-12-04).
+- **locked**: separate small repo per adapter under the `retc0rn` account
+  (locked 2026-12-04).
+- **locked**: raw scanner output is always preserved verbatim; filtering is a derived
+  view, never destructive (locked 2026-12-04).
+- **locked**: results always enter via WS1 ingestion; imported items stay unverified
+  leads until the reviewer loop promotes them.
