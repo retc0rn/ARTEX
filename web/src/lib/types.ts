@@ -44,6 +44,44 @@ export interface Task {
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   reviewer_mode?: "off" | "on-failure" | "always" | string; // reviewer agent gate: off = no review; on-failure = review failed/empty/write runs; always = review every terminal worker run
   exec_profile_id?: number | null; // WS3 execution profile binding; null/absent = default runner
+  project_id?: number | null; // WS4 engagement project; null/absent = unassigned ("No project")
+  project_name?: string; // WS4 project label for list/badge rendering
+}
+
+// WS4 engagement project: groups tasks of one engagement, owns scope defaults
+// (company) and the default execution profile, and nests task workspaces under
+// data/projects/<client-slug>/<slug>/ (docs/fork/DESIGN.md §5).
+export interface Project {
+  id: number;
+  name: string;
+  slug: string;
+  company_id?: number | null;
+  company_name?: string;
+  description?: string;
+  default_exec_profile_id?: number | null;
+  artifact_root?: string;
+  workspace_dir: string; // relative to the data dir, frozen at creation
+  status: "active" | "archived" | string;
+  created_at: string;
+  updated_at: string;
+}
+
+// ProjectWithStats adds the engagement rollup shown on the projects page.
+export interface ProjectWithStats extends Project {
+  task_count: number;
+  tasks_by_status?: Record<string, number>;
+  findings_by_severity?: Record<string, number>;
+}
+
+export interface ProjectInput {
+  name?: string;
+  company_id?: number | null;
+  clear_company?: boolean;
+  description?: string;
+  default_exec_profile_id?: number | null;
+  clear_exec_profile?: boolean;
+  artifact_root?: string;
+  status?: string;
 }
 
 // WS3 execution profile: a named SSH execution target agents can be routed to.

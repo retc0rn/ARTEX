@@ -134,6 +134,7 @@ import type {
   DeleteTaskOptions,
   DeleteTaskResult,
   LLMProfile,
+  ProjectWithStats,
   Task,
   TaskArchive,
   TaskArchiveState,
@@ -143,6 +144,7 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
+import { useActiveProject, useActiveProjectID } from "@/stores/project/project-store";
 
 // UPLOAD_MARKER labels the auto-appended block of uploaded-file paths inside the task
 // description, so re-uploads append under the same block instead of adding a new header.
@@ -300,6 +302,9 @@ function compareTasks(left: Task, right: Task, field: TaskSortField, direction: 
 export default function TasksPage() {
   // The sidebar's company switcher: the server returns only the tasks scoped to it.
   const companyId = useActiveCompanyID();
+  // The sidebar's project switcher (WS4): narrows the list to one engagement;
+  // "none"-style unassigned filtering stays server-side.
+  const project = useActiveProject();
   const [activeTab, setActiveTab] = useQueryState("tab", "current", ["current", "archived"]);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [categories, setCategories] = React.useState<TaskCategory[]>([]);
@@ -452,7 +457,7 @@ export default function TasksPage() {
 
   const load = React.useCallback(() => {
     api
-      .tasks(companyId)
+      .tasks(companyId, project)
       .then((r) => {
         const next = r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
         const sig = JSON.stringify(next);
@@ -463,7 +468,7 @@ export default function TasksPage() {
       .catch(() => {
         // Polling is best-effort; the next interval retries automatically.
       });
-  }, [companyId]);
+  }, [companyId, project]);
 
   const loadCategories = React.useCallback(() => {
     api
@@ -3230,8 +3235,14 @@ function CreateTaskSheet({
   const [selectedTemplateID, setSelectedTemplateID] = React.useState<number | null>(null);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [companies, setCompanies] = React.useState<Company[]>([]);
+  const [projects, setProjects] = React.useState<ProjectWithStats[]>([]);
   const [sourceTaskIDs, setSourceTaskIDs] = React.useState<string[]>([]);
   const [companyIDs, setCompanyIDs] = React.useState<number[]>([]);
+  // WS4: the engagement project the task joins; defaults to the sidebar's
+  // active project, "none" keeps the task unassigned. The project fills the
+  // company scope and exec profile when those are left unset.
+  const activeProjectID = useActiveProjectID();
+  const [projectID, setProjectID] = React.useState<number | null>(activeProjectID);
   const [llmProfileIDs, setLLMProfileIDs] = React.useState<string[]>([]);
   const [llmRotate, setLLMRotate] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
@@ -3261,6 +3272,10 @@ function CreateTaskSheet({
       .companies()
       .then(setCompanies)
       .catch(() => setCompanies([]));
+    api
+      .projects()
+      .then(setProjects)
+      .catch(() => setProjects([]));
   }, []);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
@@ -3312,6 +3327,7 @@ function CreateTaskSheet({
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
+        projectId: projectID ?? undefined,
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3332,6 +3348,7 @@ function CreateTaskSheet({
       setSelectedTemplateID(null);
       setSourceTaskIDs([]);
       setCompanyIDs([]);
+      setProjectID(activeProjectID);
       setLLMProfileIDs([]);
       setLLMRotate(false);
       setTimeoutMin("");
@@ -3479,6 +3496,28 @@ function CreateTaskSheet({
                 {t(
                   "Link up to {count} tasks. Live, read-only inheritance of the selected tasks' persistent blackboards, asset scope, and related traffic; the new task writes to its own blackboard.",
                   { count: MAX_SOURCE_TASKS },
+                )}
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="task-project">{t("Project (engagement)")}</FieldLabel>
+              <NativeSelect
+                id="task-project"
+                value={projectID === null ? "" : String(projectID)}
+                onChange={(e) => setProjectID(e.target.value === "" ? null : Number(e.target.value))}
+              >
+                <NativeSelectOption value="">{t("No project")}</NativeSelectOption>
+                {projects
+                  .filter((p) => p.status === "active")
+                  .map((p) => (
+                    <NativeSelectOption key={p.id} value={String(p.id)}>
+                      {p.name}
+                    </NativeSelectOption>
+                  ))}
+              </NativeSelect>
+              <FieldDescription>
+                {t(
+                  "Groups the task into an engagement: it inherits the project's company scope and default execution profile when left unset, and its workspace nests under data/projects/<client>/<project>/.",
                 )}
               </FieldDescription>
             </Field>

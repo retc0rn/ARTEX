@@ -6,6 +6,7 @@ import {
   ActivityIcon,
   AlertTriangleIcon,
   BugIcon,
+  BriefcaseIcon,
   CheckIcon,
   ClockIcon,
   CoinsIcon,
@@ -38,6 +39,7 @@ import type {
   AssetInterceptRule,
   ExecProfile,
   NewAssetType,
+  ProjectWithStats,
   TaskConstraint,
   TaskGoal,
   TaskScopeRow,
@@ -688,6 +690,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       <TaskInterceptRulesCard taskId={taskId} />
       <ReviewerModeCard taskId={taskId} />
       <ExecProfileCard taskId={taskId} />
+      <ProjectCard taskId={taskId} />
       {coverage && coverage.enabled && (coverage.scope_rows > 0 || (coverage.gaps?.length ?? 0) > 0) && (
         <Card>
           <CardHeader>
@@ -1183,6 +1186,114 @@ function ExecProfileCard({ taskId }: { taskId: string }) {
                       name: boundProfile.name,
                     })
                   : t("Bound to profile #{id} (not in the profile list anymore).", { id: bound })}
+          </span>
+          {bound === undefined && err && (
+            <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => void load()}>
+              <RefreshCwIcon className="size-3.5" /> {t("Retry")}
+            </Button>
+          )}
+          {err && bound !== undefined && <span className="text-xs text-red-500">{err}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ProjectCard moves the task between WS4 engagement projects (or unassigns
+// it). The server moves the workspace directory to match and refuses while the
+// task is running or paused — a live sandbox keeps the workspace mounted.
+// Read via api.task + api.projects, written via api.moveTaskProject, with the
+// same task-switch and superseded-request guards as the exec profile.
+function ProjectCard({ taskId }: { taskId: string }) {
+  const [projects, setProjects] = React.useState<ProjectWithStats[]>([]);
+  const [bound, setBound] = React.useState<number | null | undefined>(undefined);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState("");
+  const taskIdRef = React.useRef(taskId);
+  taskIdRef.current = taskId;
+  const requestRef = React.useRef(0);
+
+  const load = React.useCallback(async () => {
+    if (taskIdRef.current !== taskId) return;
+    const request = ++requestRef.current;
+    setErr("");
+    try {
+      const [task, list] = await Promise.all([api.task(taskId), api.projects()]);
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setProjects(list);
+      setBound(typeof task.project_id === "number" && task.project_id > 0 ? task.project_id : null);
+    } catch (e) {
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setBound(undefined);
+      setErr((e as Error).message);
+    }
+  }, [taskId]);
+
+  React.useEffect(() => {
+    setBound(undefined);
+    setErr("");
+    setBusy(false);
+    void load();
+  }, [load]);
+
+  async function change(raw: string) {
+    const request = ++requestRef.current;
+    setBusy(true);
+    setErr("");
+    try {
+      const task = await api.moveTaskProject(taskId, raw === "0" ? null : Number(raw));
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setBound(typeof task.project_id === "number" && task.project_id > 0 ? task.project_id : null);
+    } catch (e) {
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setErr((e as Error).message);
+    } finally {
+      if (taskIdRef.current === taskId && requestRef.current === request) setBusy(false);
+    }
+  }
+
+  const boundProject = bound != null ? projects.find((p) => p.id === bound) : undefined;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <BriefcaseIcon className="size-4 text-cyan-500" /> {t("Project")}
+          <span className="text-muted-foreground text-xs font-normal">
+            {t("(the engagement this task belongs to; moving it also moves the workspace on disk)")}
+          </span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+          <NativeSelect
+            size="sm"
+            value={bound == null ? "0" : String(bound)}
+            disabled={busy || bound === undefined}
+            onChange={(e) => void change(e.target.value)}
+          >
+            <NativeSelectOption value="0">{t("No project (unassigned)")}</NativeSelectOption>
+            {projects.map((p) => (
+              <NativeSelectOption key={p.id} value={String(p.id)}>
+                {p.name}
+                {p.company_name ? ` — ${p.company_name}` : ""}
+                {p.status === "archived" ? " (" + t("archived") + ")" : ""}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <span className="text-muted-foreground text-xs">
+            {bound === undefined
+              ? err
+                ? t("The project binding could not be read.")
+                : t("Reading the project binding…")
+              : bound == null
+                ? t("Unassigned: the workspace stays at data/tasks/<id>.")
+                : boundProject
+                  ? t("Part of {name}; the workspace nests under {dir}.", {
+                      name: boundProject.name,
+                      dir: "data/" + boundProject.workspace_dir,
+                    })
+                  : t("Bound to project #{id} (not in the project list anymore).", { id: bound })}
           </span>
           {bound === undefined && err && (
             <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => void load()}>

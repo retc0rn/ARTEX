@@ -58,6 +58,9 @@ import type {
   FindingTrafficDetail,
   IntentAsset,
   InterceptApprovalFilter,
+  Project,
+  ProjectInput,
+  ProjectWithStats,
   InterceptApprovalRow,
   InterceptDetail,
   InterceptPending,
@@ -314,11 +317,18 @@ export const api = {
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
-  tasks: (companyId: number | null = null) =>
-    get<{ tasks: Task[]; active: string }>(`/tasks${companyId ? `?company=${companyId}` : ""}`).then((r) => ({
+  tasks: (companyId: number | null = null, project: string | undefined = undefined) => {
+    // project: a project id scopes to that engagement, "none" selects the
+    // unassigned tasks, undefined leaves all projects in view (WS4).
+    const params = new URLSearchParams();
+    if (companyId) params.set("company", String(companyId));
+    if (project) params.set("project", project);
+    const qs = params.toString();
+    return get<{ tasks: Task[]; active: string }>(`/tasks${qs ? `?${qs}` : ""}`).then((r) => ({
       tasks: arr(r.tasks),
       active: r.active ?? "",
-    })),
+    }));
+  },
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
   createTask: (input: {
     name?: string;
@@ -336,6 +346,7 @@ export const api = {
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
+    projectId?: number; // WS4 engagement project; omitted = unassigned
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -353,6 +364,7 @@ export const api = {
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
+      project_id: input.projectId ?? null, // WS4 engagement project; null = unassigned
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
@@ -366,6 +378,19 @@ export const api = {
   deleteExecProfile: (id: number) => del(`/exec-profiles/${id}`),
   testExecProfile: (id: number) =>
     post<{ ok: boolean; latency_ms: number; error?: string }>(`/exec-profiles/${id}/test`),
+  // WS4 engagement projects: group tasks, own scope defaults and the default
+  // exec profile, and nest task workspaces on disk (docs/fork/DESIGN.md §5).
+  projects: () => get<{ projects: ProjectWithStats[] }>("/projects").then((r) => arr(r.projects)),
+  project: (id: number) => get<Project>(`/projects/${id}`),
+  createProject: (input: ProjectInput) => post<Project>("/projects", input),
+  updateProject: (id: number, input: ProjectInput) => patch<Project>(`/projects/${id}`, input),
+  // detach=true unassigns the project's tasks (their workspaces move back to
+  // the flat layout) instead of refusing the delete.
+  deleteProject: (id: number, detach = false) => del(`/projects/${id}${detach ? "?detach=true" : ""}`),
+  // Moves the task between projects (null = unassign); the server moves the
+  // workspace directory and refuses while the task is running or paused.
+  moveTaskProject: (id: string, projectId: number | null) =>
+    post<Task>(`/tasks/${encodeURIComponent(id)}/project`, { project_id: projectId }),
   execRouteRules: () => get<{ rules: ExecRouteRule[] }>("/exec-route-rules").then((r) => arr(r.rules)),
   putExecRouteRule: (argvPrefix: string, profileId: number) =>
     put<{ rules: ExecRouteRule[] }>("/exec-route-rules", { argv_prefix: argvPrefix, profile_id: profileId }).then((r) =>
