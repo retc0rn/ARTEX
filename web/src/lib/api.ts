@@ -38,6 +38,9 @@ import type {
   DeleteTaskOptions,
   DeleteTaskResult,
   Edge,
+  ExecProfile,
+  ExecProfileInput,
+  ExecRouteRule,
   EvidenceBodyPreview,
   ExplorationNodePage,
   ExplorationNodeQuery,
@@ -355,6 +358,20 @@ export const api = {
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
   setTaskReviewerMode: (id: string, reviewerMode: string) => patch<Task>(`/tasks/${id}`, { reviewer_mode: reviewerMode }),
+  setTaskExecProfile: (id: string, execProfileId: number) => patch<Task>(`/tasks/${id}`, { exec_profile_id: execProfileId }),
+  // WS3 execution profiles (SSH targets agents can be routed to).
+  execProfiles: () => get<{ profiles: ExecProfile[] }>("/exec-profiles").then((r) => arr(r.profiles)),
+  createExecProfile: (input: ExecProfileInput) => post<ExecProfile>("/exec-profiles", input),
+  updateExecProfile: (id: number, input: Partial<ExecProfileInput>) => patch<ExecProfile>(`/exec-profiles/${id}`, input),
+  deleteExecProfile: (id: number) => del(`/exec-profiles/${id}`),
+  testExecProfile: (id: number) =>
+    post<{ ok: boolean; latency_ms: number; error?: string }>(`/exec-profiles/${id}/test`),
+  execRouteRules: () => get<{ rules: ExecRouteRule[] }>("/exec-route-rules").then((r) => arr(r.rules)),
+  putExecRouteRule: (argvPrefix: string, profileId: number) =>
+    put<{ rules: ExecRouteRule[] }>("/exec-route-rules", { argv_prefix: argvPrefix, profile_id: profileId }).then((r) =>
+      arr(r.rules),
+    ),
+  deleteExecRouteRule: (prefix: string) => del(`/exec-route-rules/${encodeURIComponent(prefix)}`),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),

@@ -13,6 +13,7 @@ import {
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  ServerIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   TargetIcon,
@@ -35,6 +36,7 @@ import { taskAssetTypeLabel } from "@/lib/task-assets";
 import type {
   AssetInterceptKind,
   AssetInterceptRule,
+  ExecProfile,
   NewAssetType,
   TaskConstraint,
   TaskGoal,
@@ -685,6 +687,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       </Card>
       <TaskInterceptRulesCard taskId={taskId} />
       <ReviewerModeCard taskId={taskId} />
+      <ExecProfileCard taskId={taskId} />
       {coverage && coverage.enabled && (coverage.scope_rows > 0 || (coverage.gaps?.length ?? 0) > 0) && (
         <Card>
           <CardHeader>
@@ -1086,6 +1089,112 @@ const TASK_RULE_KIND_OPTIONS: { value: AssetInterceptKind; label: string; placeh
 const TASK_RULE_KIND_LABEL: Record<AssetInterceptKind, string> = Object.fromEntries(
   TASK_RULE_KIND_OPTIONS.map((o) => [o.value, o.label]),
 ) as Record<AssetInterceptKind, string>;
+
+// ExecProfileCard binds the task to a WS3 execution profile: shell commands of
+// this task's agents then run on that remote host (full transcript in the
+// activity log). Default = the local sandbox runner. Read via api.task +
+// api.execProfiles, written via api.setTaskExecProfile (0 clears the binding),
+// with the same task-switch and superseded-request guards as the target gate.
+function ExecProfileCard({ taskId }: { taskId: string }) {
+  const [profiles, setProfiles] = React.useState<ExecProfile[]>([]);
+  const [bound, setBound] = React.useState<number | null | undefined>(undefined);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState("");
+  const taskIdRef = React.useRef(taskId);
+  taskIdRef.current = taskId;
+  const requestRef = React.useRef(0);
+
+  const load = React.useCallback(async () => {
+    if (taskIdRef.current !== taskId) return;
+    const request = ++requestRef.current;
+    setErr("");
+    try {
+      const [task, list] = await Promise.all([api.task(taskId), api.execProfiles()]);
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setProfiles(list);
+      setBound(typeof task.exec_profile_id === "number" && task.exec_profile_id > 0 ? task.exec_profile_id : null);
+    } catch (e) {
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setBound(undefined);
+      setErr((e as Error).message);
+    }
+  }, [taskId]);
+
+  React.useEffect(() => {
+    setBound(undefined);
+    setErr("");
+    setBusy(false);
+    void load();
+  }, [load]);
+
+  async function change(raw: string) {
+    const request = ++requestRef.current;
+    setBusy(true);
+    setErr("");
+    try {
+      const task = await api.setTaskExecProfile(taskId, Number(raw));
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setBound(typeof task.exec_profile_id === "number" && task.exec_profile_id > 0 ? task.exec_profile_id : null);
+    } catch (e) {
+      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
+      setErr((e as Error).message);
+    } finally {
+      if (taskIdRef.current === taskId && requestRef.current === request) setBusy(false);
+    }
+  }
+
+  const boundProfile = bound != null ? profiles.find((p) => p.id === bound) : undefined;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ServerIcon className="size-4 text-cyan-500" /> {t("Execution profile")}
+          <span className="text-muted-foreground text-xs font-normal">
+            {t("(routes this task's shell commands to a remote host over SSH; transcripts land in the activity log)")}
+          </span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+          <NativeSelect
+            size="sm"
+            value={bound == null ? "0" : String(bound)}
+            disabled={busy || bound === undefined}
+            onChange={(e) => void change(e.target.value)}
+          >
+            <NativeSelectOption value="0">{t("Default (local sandbox runner)")}</NativeSelectOption>
+            {profiles.map((p) => (
+              <NativeSelectOption key={p.id} value={String(p.id)} disabled={!p.enabled && p.id !== bound}>
+                {p.name} — {p.username}@{p.host}:{p.port}
+                {p.enabled ? "" : " (" + t("disabled") + ")"}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <span className="text-muted-foreground text-xs">
+            {bound === undefined
+              ? err
+                ? t("The execution profile could not be read.")
+                : t("Reading the execution profile…")
+              : bound == null
+                ? t("Commands run in the default sandbox runner.")
+                : boundProfile
+                  ? t("Commands run on {name}; argv rules (e.g. hashcat) can still reroute individual commands.", {
+                      name: boundProfile.name,
+                    })
+                  : t("Bound to profile #{id} (not in the profile list anymore).", { id: bound })}
+          </span>
+          {bound === undefined && err && (
+            <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => void load()}>
+              <RefreshCwIcon className="size-3.5" /> {t("Retry")}
+            </Button>
+          )}
+          {err && bound !== undefined && <span className="text-xs text-red-500">{err}</span>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
 
 // ReviewerModeCard lets the operator decide when the reviewer agent vets a worker's terminal run before
 // the intent settles: never (off), only runs that failed / wrote nothing / produced findings (on-failure),

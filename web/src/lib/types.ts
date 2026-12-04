@@ -43,6 +43,53 @@ export interface Task {
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   reviewer_mode?: "off" | "on-failure" | "always" | string; // reviewer agent gate: off = no review; on-failure = review failed/empty/write runs; always = review every terminal worker run
+  exec_profile_id?: number | null; // WS3 execution profile binding; null/absent = default runner
+}
+
+// WS3 execution profile: a named SSH execution target agents can be routed to.
+// Secrets are write-only: the API returns has_key/has_password flags, never values.
+export interface ExecProfile {
+  id: number;
+  name: string;
+  kind: "ssh" | "local" | string;
+  host: string;
+  port: number;
+  username: string;
+  auth_kind: "key" | "password" | string;
+  has_key: boolean;
+  has_password: boolean;
+  host_key: string; // pinned SSH host public key (TOFU on first connect)
+  remote_root: string;
+  upstream_proxy: string;
+  concurrency: number;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+// ExecProfileInput is the create/update body; secrets are only ever sent, never read back.
+export interface ExecProfileInput {
+  name: string;
+  kind?: string;
+  host?: string;
+  port?: number;
+  username?: string;
+  auth_kind?: string;
+  ssh_key?: string;
+  ssh_password?: string;
+  host_key?: string;
+  remote_root?: string;
+  upstream_proxy?: string;
+  concurrency?: number;
+  enabled?: boolean;
+}
+
+// ExecRouteRule binds an argv[0] basename prefix to a profile (hashcat → gpu box).
+export interface ExecRouteRule {
+  id: number;
+  argv_prefix: string;
+  profile_id: number;
+  created_at: string;
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
