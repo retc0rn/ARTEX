@@ -421,6 +421,9 @@ var builtinSkillVisibility = map[string][]string{
 	"internal-pentest":    {"pentest", "worker"},
 	"mobile-assessment":   {"pentest", "worker"},
 	"wireless-assessment": {"pentest", "worker"},
+	// WS6 scanner control plane (docs/fork/DESIGN.md §7.5): gates the
+	// nessus-mcp / burp-mcp / mobsf-mcp adapter tools behind the skill load.
+	"scanner-bridge": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
