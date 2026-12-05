@@ -44,6 +44,7 @@ type SSHTranscript struct {
 	TaskID       string
 	ProfileID    int64
 	ProfileName  string
+	IntentID     int64 // exploration intent this exec belonged to (0 = unknown)
 	Argv         []string
 	Workdir      string
 	EnvKeys      []string
@@ -427,6 +428,7 @@ func (r *SSHRunner) Exec(ctx context.Context, taskID string, req ExecRequest) (E
 				TaskID:       taskID,
 				ProfileID:    r.prof.ID,
 				ProfileName:  r.prof.Name,
+				IntentID:     req.IntentID,
 				Argv:         append([]string(nil), req.Argv...),
 				Workdir:      req.Workdir,
 				EnvKeys:      envKeys,

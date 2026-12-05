@@ -46,6 +46,13 @@ type DBFinding struct {
 	// "scanner:<name>" (an imported lead, WS1 §2.4). Leads stay
 	// verification_status='unverified' until reproduced.
 	Source string
+
+	// EvidenceCoverage states how the run that produced the finding was traced
+	// (WS3 §4.6): "proxied" (default; traffic went through the recording proxy
+	// or no network evidence was claimed) or "transcript-only" (the intent ran
+	// commands over an unproxied SSH exec profile, so the exec transcript is
+	// the only audit trail).
+	EvidenceCoverage string
 }
 
 // Finding triage states (findings.status).
@@ -139,7 +146,7 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), COALESCE(f.report_state, 'none'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
-	       f.counterevidence, f.confidence_rationale, COALESCE(f.source, 'agent'),
+	       f.counterevidence, f.confidence_rationale, COALESCE(f.source, 'agent'), COALESCE(f.evidence_coverage, 'proxied'),
  (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
 
 // scanFindings materializes rows selected via findingSelectCols.
@@ -153,7 +160,7 @@ func scanFindings(rows interface {
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.Source, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.Source, &f.EvidenceCoverage, &f.TrafficCount); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -1054,6 +1061,9 @@ type FindingQuality struct {
 	Report                string
 	EvidenceVersion       int64
 	ReportEvidenceVersion int64
+	// EvidenceCoverage (WS3 §4.6): "proxied" or "transcript-only" — the report
+	// states when a finding's run was traced only by exec transcripts.
+	EvidenceCoverage string
 }
 
 // ReportStale reports whether the stored report predates the evidence it
@@ -1119,7 +1129,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	}
 	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`,
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
-			evidence_version, report_evidence_version, COALESCE(report,'')
+			evidence_version, report_evidence_version, COALESCE(report,''), COALESCE(evidence_coverage,'proxied')
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
@@ -1132,7 +1142,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		var aidsJSON string
 		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
-			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
+			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report, &q.EvidenceCoverage); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &q.AssetIDs)

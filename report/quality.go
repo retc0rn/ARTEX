@@ -29,6 +29,10 @@ type Quality struct {
 	Report                string // reporter-written detailed report body (Markdown)
 	EvidenceVersion       int64  // version of the evidence bound to the row
 	ReportEvidenceVersion int64  // evidence version the stored report was written against
+	// Coverage is the finding's evidence_coverage (WS3 §4.6): "proxied" means the
+	// MITM proxy saw the run's traffic, "transcript-only" means it ran over an
+	// SSH profile without an upstream proxy and only exec transcripts exist.
+	Coverage string
 
 	// Missing marks a finding node with no standalone findings row at all: no
 	// PoE level, no verification state and no traffic binding was ever recorded.
@@ -77,6 +81,7 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 		Report:                q.Report,
 		EvidenceVersion:       q.EvidenceVersion,
 		ReportEvidenceVersion: q.ReportEvidenceVersion,
+		Coverage:              q.EvidenceCoverage,
 	}
 }
 
@@ -93,6 +98,7 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 		Report:                f.Report,
 		EvidenceVersion:       f.EvidenceVersion,
 		ReportEvidenceVersion: f.ReportEvidenceVersion,
+		Coverage:              f.EvidenceCoverage,
 	}
 }
 
@@ -132,6 +138,11 @@ func qualityBullets(q Quality, alwaysProof bool) string {
 	}
 	if note := oneLine(q.VerificationNote); note != "" {
 		fmt.Fprintf(&b, "- **Verification note**: %s\n", note)
+	}
+	// WS3 §4.6: state when the run bypassed the MITM proxy (SSH profile without an
+	// upstream proxy) so the reader knows only command transcripts back this finding.
+	if q.Coverage == "transcript-only" {
+		b.WriteString("- **Evidence coverage**: transcript-only — this finding's run executed over an unproxied SSH profile; the MITM proxy captured no traffic for it\n")
 	}
 	b.WriteString("\n")
 	return b.String()

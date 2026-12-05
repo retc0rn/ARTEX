@@ -303,10 +303,15 @@ func (s *Server) recordExecTranscript(tr sandbox.SSHTranscript) {
 	if tr.TimedOut {
 		summary = fmt.Sprintf("SSH exec on %s: %s (timed out after %dms)", tr.ProfileName, strings.Join(tr.Argv, " "), tr.DurationMS)
 	}
-	s.engine.emitActivity(t, db.Activity{
+	act := db.Activity{
 		Worker: "exec:" + tr.ProfileName, Kind: "exec_transcript",
 		Summary: summary, Metadata: metadata,
-	})
+	}
+	if tr.IntentID > 0 {
+		iid := tr.IntentID
+		act.NodeID = &iid // intent linkage: the transcript shows under its work
+	}
+	s.engine.emitActivity(t, act)
 }
 
 // recordExecSyncNote appends a workspace sync milestone to the task activity.

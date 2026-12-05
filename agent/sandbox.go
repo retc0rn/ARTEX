@@ -57,6 +57,10 @@ type SandboxRunInfo struct {
 	// ExecProfileID is a per-intent WS3 routing override (planner rule with
 	// operator approval); nil = the task binding / argv rules / default decide.
 	ExecProfileID *int64
+	// IntentID is the exploration intent this run belongs to (0 = unknown);
+	// the engine sets it so exec routing can attribute runs for the
+	// evidence-coverage flag (WS3 §4.6).
+	IntentID int64
 }
 
 type sandboxCtxKey struct{}
@@ -120,6 +124,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		// per-intent profile override. The artex-runner HTTP contract ignores both.
 		LocalTaskDir:  info.TaskDir,
 		ExecProfileID: info.ExecProfileID,
+		IntentID:      info.IntentID,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	// A run deadline or task cancellation says nothing about runner health.

@@ -57,3 +57,28 @@ func TestExecRouterDefaultWithoutDB(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The §4.6 evidence-coverage flag: markUnproxied/UnproxiedSSH track which
+// (task, intent) pairs ran exec over an SSH profile without an upstream proxy.
+func TestExecRouterUnproxiedTracking(t *testing.T) {
+	r := NewExecRouter(&execStubClient{}, nil)
+	if r.UnproxiedSSH("7", 42) {
+		t.Fatal("fresh router must not report unproxied execs")
+	}
+	r.markUnproxied("7", 42)
+	if !r.UnproxiedSSH("7", 42) {
+		t.Fatal("marked (task, intent) not reported")
+	}
+	for _, tc := range [][2]any{{"7", 43}, {"8", 42}, {"", 42}} {
+		if r.UnproxiedSSH(tc[0].(string), int64(tc[1].(int))) {
+			t.Errorf("unrelated pair %v reported as unproxied", tc)
+		}
+	}
+	if r.UnproxiedSSH("7", 0) {
+		t.Error("intent id 0 must never be reported")
+	}
+	var nilRouter *ExecRouter
+	if nilRouter.UnproxiedSSH("7", 42) {
+		t.Error("nil router must be safe and report false")
+	}
+}

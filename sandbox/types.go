@@ -87,6 +87,11 @@ type ExecRequest struct {
 	// panel-side ExecRouter; the artex-runner HTTP contract ignores it.
 	ExecProfileID *int64 `json:"exec_profile_id,omitempty"`
 
+	// IntentID is the exploration intent this exec belongs to (0 = unknown).
+	// Consumed by the panel-side ExecRouter for evidence-coverage tracking
+	// (WS3 §4.6); the artex-runner HTTP contract ignores it.
+	IntentID int64 `json:"intent_id,omitempty"`
+
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
 	droppedScope []string

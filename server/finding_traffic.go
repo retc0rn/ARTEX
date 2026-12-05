@@ -21,7 +21,20 @@ import (
 )
 
 func (s *Server) evidenceStore() *evidence.Store {
-	return evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+	st := evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+	// WS3 §4.6: findings from intents that ran exec over an unproxied SSH
+	// profile are flagged evidence_coverage='transcript-only' unless the caller
+	// already decided.
+	if s.execRouter != nil {
+		router := s.execRouter
+		st.SetExecCoverage(func(taskID, intentID int64) string {
+			if router.UnproxiedSSH(strconv.FormatInt(taskID, 10), intentID) {
+				return "transcript-only"
+			}
+			return "proxied"
+		})
+	}
+	return st
 }
 
 // Add only new optional properties; preserve edited descriptions, existing

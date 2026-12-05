@@ -25,10 +25,22 @@ type Store struct {
 	DB      *db.DB
 	Traffic *traffic.Traffic
 	Dir     string
+
+	// execCoverage, when set, decides a finding's evidence_coverage for the
+	// (task, intent) pair when the caller left RecordFindingInput.EvidenceCoverage
+	// empty (WS3 §4.6: exec over an unproxied SSH profile leaves only the command
+	// transcript as evidence).
+	execCoverage func(taskID, intentID int64) string
 }
 
 func New(pg *db.DB, tr *traffic.Traffic, dir string) *Store {
 	return &Store{DB: pg, Traffic: tr, Dir: dir}
+}
+
+// SetExecCoverage installs the evidence-coverage checker used by Record. It must
+// return "proxied" or "transcript-only"; any other result falls back to "proxied".
+func (s *Store) SetExecCoverage(fn func(taskID, intentID int64) string) {
+	s.execCoverage = fn
 }
 
 func hashPath(dir, hash string) (string, error) {
@@ -211,6 +223,11 @@ func (s *Store) TrafficExists(ctx context.Context, trafficID string) (bool, erro
 }
 
 func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.TrafficRef) (out *db.RecordedFinding, err error) {
+	if in.EvidenceCoverage == "" && s.execCoverage != nil {
+		if cov := s.execCoverage(in.TaskID, in.IntentID); cov == "proxied" || cov == "transcript-only" {
+			in.EvidenceCoverage = cov
+		}
+	}
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {
 			return err

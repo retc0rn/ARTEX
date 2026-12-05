@@ -30,6 +30,12 @@ type ExecRouter struct {
 
 	mu      sync.Mutex
 	runners map[int64]*sandbox.SSHRunner
+	// unproxied records (taskID → intentID) for execs routed to an SSH profile
+	// without an upstream proxy: the MITM proxy never saw that traffic, so
+	// findings from those intents are flagged evidence_coverage='transcript-only'
+	// (WS3 §4.6). In-memory is deliberate: the flag describes THIS panel run's
+	// tracing; a restart clears it like any other live-run state.
+	unproxied map[string]map[int64]bool
 
 	// OnTranscript receives every SSH exec's audit record (WS3 §4.6); the
 	// server wires it to the task activity log. OnSyncNote reports sync
@@ -59,7 +65,7 @@ func execProfileOverride(payload json.RawMessage) *int64 {
 // NewExecRouter wraps the default runner client; pg may be nil (routing then
 // always falls to the default).
 func NewExecRouter(def SandboxClient, pg *db.DB) *ExecRouter {
-	return &ExecRouter{def: def, pg: pg, runners: map[int64]*sandbox.SSHRunner{}}
+	return &ExecRouter{def: def, pg: pg, runners: map[int64]*sandbox.SSHRunner{}, unproxied: map[string]map[int64]bool{}}
 }
 
 // Health reports the default runner's health; per-profile health is checked
@@ -77,7 +83,36 @@ func (r *ExecRouter) Exec(ctx context.Context, taskID string, req sandbox.ExecRe
 	if runner == nil {
 		return r.def.Exec(ctx, taskID, req)
 	}
+	// WS3 §4.6: an SSH profile without an upstream proxy means this traffic
+	// bypasses the MITM proxy — mark the intent so its findings are flagged
+	// transcript-only.
+	if runner.Profile().UpstreamProxy == "" && req.IntentID > 0 {
+		r.markUnproxied(taskID, req.IntentID)
+	}
 	return runner.Exec(ctx, taskID, req)
+}
+
+// markUnproxied records that an intent ran an exec over an unproxied SSH profile.
+func (r *ExecRouter) markUnproxied(taskID string, intentID int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.unproxied[taskID]
+	if m == nil {
+		m = map[int64]bool{}
+		r.unproxied[taskID] = m
+	}
+	m[intentID] = true
+}
+
+// UnproxiedSSH reports whether the intent ran any exec over an unproxied SSH
+// profile (WS3 §4.6 evidence-coverage flag).
+func (r *ExecRouter) UnproxiedSSH(taskID string, intentID int64) bool {
+	if r == nil || intentID <= 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.unproxied[taskID][intentID]
 }
 
 // Kill fans out to the default runner and every SSH runner the task touched.
