@@ -38,13 +38,15 @@ import type {
   AssetInterceptKind,
   AssetInterceptRule,
   ExecProfile,
+  ExecProfilePending,
   NewAssetType,
   ProjectWithStats,
   TaskConstraint,
   TaskGoal,
+  TaskNode,
   TaskScopeRow,
 } from "@/lib/types";
-import { ASSESSMENT_TYPES, ASSESSMENT_TYPE_LABELS, type AssessmentType } from "@/lib/types";
+import { ASSESSMENT_TYPES, ASSESSMENT_TYPE_LABELS, execProfilePending, intentText, type AssessmentType } from "@/lib/types";
 
 import { initialOverviewTabState, overviewTabReducer } from "../_state/overview-tab.reducer";
 import {
@@ -303,6 +305,19 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
+  // Approve/reject a planner-parked exec-profile override (WS3 §4.3); the next poll is the backstop.
+  const decideExecRoute = async (id: string, approve: boolean) => {
+    markRerun(id, true);
+    try {
+      await api.decideIntentExecProfile(taskId, id, approve);
+      dispatch({ type: "execRouteDecided", id });
+    } catch {
+      // Ignore failures: the pending override stays listed and the user can decide again
+    } finally {
+      markRerun(id, false);
+    }
+  };
+
   // Re-run all of this task's blocked intents in bulk.
   const rerunAll = async () => {
     markRerun("__all__", true);
@@ -385,6 +400,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const running = intents.filter((i) => i.state === "running");
   const open = intents.filter((i) => i.state === "open");
   const blocked = intents.filter((i) => i.state === "blocked");
+  // WS3 §4.3: intents parked by the planner's route_exec_profile, waiting for an operator decision.
+  const pendingExecRoutes = intents
+    .map((i) => ({ intent: i, pending: execProfilePending(i) }))
+    .filter((x): x is { intent: TaskNode; pending: ExecProfilePending } => x.pending !== null);
   const taskFindings = findings.filter((f) => f.task_id === taskId);
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
   // Token totals (across all models) for the card header overview.
@@ -1020,6 +1039,52 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardContent>
         </Card>
       </div>
+
+      {/* Exec-profile approvals — the planner's route_exec_profile parks an intent when its proposed profile
+          differs from the task binding; approve activates the override, reject drops it (the intent then runs on the task binding). */}
+      {pendingExecRoutes.length > 0 && (
+        <Card className="border-amber-500/30">
+          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <ServerIcon className="size-4 text-amber-500" /> {t("Execution profile approvals")}
+              <span className="text-xs font-normal text-muted-foreground">
+                {t("({count} awaiting a decision)", { count: pendingExecRoutes.length })}
+              </span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            {pendingExecRoutes.slice(0, 20).map(({ intent: i, pending }) => (
+              <div key={i.id} className="flex items-center gap-2 text-sm">
+                <span className="min-w-0 flex-1 truncate">{intentText(i)}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  → {pending.name || `#${pending.id}`}
+                  {pending.reason ? ` · ${pending.reason}` : ""}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 px-2 text-xs"
+                  disabled={rerunning.has(i.id)}
+                  onClick={() => void decideExecRoute(i.id, true)}
+                >
+                  <CheckIcon className="size-3" />
+                  {t("Approve")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 shrink-0 px-2 text-xs"
+                  disabled={rerunning.has(i.id)}
+                  onClick={() => void decideExecRoute(i.id, false)}
+                >
+                  <XIcon className="size-3" />
+                  {t("Reject")}
+                </Button>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Blocked intents — errored/blocked intents (e.g. LLM network issues) that can be re-run in one click: set back to open,
           a worker re-claims and re-runs from scratch (data already written to the graph is kept); a terminal/paused task is revived automatically. */}

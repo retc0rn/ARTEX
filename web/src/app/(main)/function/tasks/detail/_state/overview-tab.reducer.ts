@@ -87,6 +87,8 @@ export type OverviewTabAction =
   | { type: "rerunMarked"; key: string; on: boolean }
   | { type: "intentRerun"; id: string }
   | { type: "blockedIntentsRerun" }
+  // WS3: optimistic removal of a decided exec-profile override from the intent payload.
+  | { type: "execRouteDecided"; id: string }
   // Scope
   | { type: "scopeLoaded"; rows: TaskScopeRow[] }
   | { type: "scopeFormChanged"; patch: Partial<ScopeForm> }
@@ -163,6 +165,24 @@ export function overviewTabReducer(state: OverviewTabState, action: OverviewTabA
         data: {
           ...state.data,
           intents: state.data.intents.map((i) => (i.state === "blocked" ? { ...i, state: "open" } : i)),
+        },
+      };
+    // Optimistic update after a successful approve/reject; the next poll is the backstop.
+    case "execRouteDecided":
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          intents: state.data.intents.map((i) => {
+            if (i.id !== action.id || !i.payload) return i;
+            try {
+              const p = JSON.parse(i.payload) as Record<string, unknown>;
+              delete p.exec_profile_pending;
+              return { ...i, payload: JSON.stringify(p) };
+            } catch {
+              return i;
+            }
+          }),
         },
       };
     case "scopeLoaded":

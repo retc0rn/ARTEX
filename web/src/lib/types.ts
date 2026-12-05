@@ -549,6 +549,43 @@ export interface TaskNode {
   delete_reason?: string; // deletion reason when the intent is soft-deleted (state='deleted')
 }
 
+// WS3 §4.3: a planner-proposed exec-profile override parked on an intent for
+// operator approval (payload key exec_profile_pending).
+export interface ExecProfilePending {
+  id: number;
+  name: string;
+  reason: string;
+}
+
+// execProfilePending parses an intent node's payload JSON for a parked
+// exec-profile override; null when absent or unparsable.
+export function execProfilePending(node: TaskNode): ExecProfilePending | null {
+  if (!node.payload) return null;
+  try {
+    const p = JSON.parse(node.payload) as {
+      exec_profile_pending?: { id?: number; name?: string; reason?: string };
+    };
+    const pending = p?.exec_profile_pending;
+    if (!pending || typeof pending.id !== "number" || pending.id <= 0) return null;
+    return { id: pending.id, name: pending.name ?? "", reason: pending.reason ?? "" };
+  } catch {
+    return null;
+  }
+}
+
+// intentText extracts the human-readable text of an intent node's payload JSON,
+// falling back to the raw payload when it is not the expected shape.
+export function intentText(node: TaskNode): string {
+  if (!node.payload) return "";
+  try {
+    const p = JSON.parse(node.payload) as { text?: unknown };
+    if (typeof p?.text === "string" && p.text) return p.text;
+  } catch {
+    // fall through to the raw payload
+  }
+  return node.payload;
+}
+
 // One broadcast board page: nodes paginated by creation order + the edges involved on this
 // page + the nodes at the other ends (refs, indexed by id), so each broadcast can say "where it came from, what it produced" without pulling the whole graph.
 export interface ExplorationNodePage {

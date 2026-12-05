@@ -515,6 +515,12 @@ export const api = {
     post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/${intentId}/rerun`),
   // Batch-rerun every blocked intent of this task (one-click retry all when a single network/LLM outage blocked several).
   rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
+  // WS3 §4.3: approve/reject a planner-parked per-intent exec-profile override.
+  decideIntentExecProfile: (taskId: string, intentId: string, approve: boolean) =>
+    post<{ intent_id: string; approved: boolean; exec_profile_id: number; exec_profile_name: string }>(
+      `/tasks/${taskId}/intents/${intentId}/exec-profile`,
+      { approve },
+    ),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----
   stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),
