@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"path"
 	"strconv"
 	"sync"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -45,6 +47,28 @@ type ExecRouter struct {
 	// OnHostKeyPinned is called after a TOFU host key is persisted, so the UI
 	// can show it for verification.
 	OnHostKeyPinned func(profileID int64, authorizedKey string)
+}
+
+// routeArgv0 picks the program name a route rule should match. Every Bash tool
+// call arrives as ["bash","-c", script], so matching argv[0] directly would
+// never fire a rule — unwrap the shell wrapper and match the script's leading
+// program instead. Scripts that are not one simple literal command (pipes,
+// &&, expansions, redirects) deliberately do not route: the whole exec would
+// land on the profile, so an ambiguous script stays on the default runner.
+func routeArgv0(argv []string) string {
+	if len(argv) == 0 {
+		return ""
+	}
+	if len(argv) == 3 && argv[1] == "-c" {
+		switch path.Base(argv[0]) {
+		case "bash", "sh":
+			if prefix, err := intercept.ArgvPrefix(argv[2]); err == nil && len(prefix) > 0 {
+				return prefix[0]
+			}
+			return ""
+		}
+	}
+	return argv[0]
 }
 
 // execProfileOverride reads the WS3 per-intent routing override from an intent
@@ -165,10 +189,10 @@ func (r *ExecRouter) resolve(ctx context.Context, taskID string, req sandbox.Exe
 		}
 		if bound != nil {
 			profileID = bound
-		} else if len(req.Argv) > 0 {
-			routed, ok, err := r.pg.ResolveExecRoute(req.Argv[0])
+		} else if argv0 := routeArgv0(req.Argv); argv0 != "" {
+			routed, ok, err := r.pg.ResolveExecRoute(argv0)
 			if err != nil {
-				return nil, fmt.Errorf("resolve exec route for %q: %w", req.Argv[0], err)
+				return nil, fmt.Errorf("resolve exec route for %q: %w", argv0, err)
 			}
 			if ok {
 				profileID = &routed
