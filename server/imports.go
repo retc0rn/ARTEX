@@ -138,7 +138,10 @@ func (s *Server) importScanExport(w http.ResponseWriter, r *http.Request) {
 			})
 		})
 	}
-	out, err := ts.ImportScanFile(r.Context(), format, finalName, f)
+	// Parse with the ORIGINAL upload name, not the staged one: the BloodHound
+	// reader derives the object kind from the file name, and staging appends
+	// "-N" on re-upload, which would break _users.json-style recognition.
+	out, err := ts.ImportScanFile(r.Context(), format, name, f)
 	if err != nil {
 		_, _ = s.m.pg.InsertScanImport(taskID, format, finalName, hdr.Size, nil, err.Error())
 		writeErr(w, 422, "import failed: "+err.Error())
