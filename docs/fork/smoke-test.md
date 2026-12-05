@@ -6,6 +6,11 @@ where to look when it fails. Steps build on each other — run them in order.
 
 Test fixtures for the import steps live in `docs/fork/testdata/`.
 
+> **Run log — 2026-12-05 (retc0rn, Windows 11 + Docker Desktop + Kali VM
+> 192.168.0.102, LLMs via OpenRouter): completed. Results are inline per
+> section; six bugs were found and fixed during the run (see "Bugs fixed"
+> at the bottom), four follow-up issues were filed.**
+
 **Prerequisites**
 
 - A checkout of this fork at `main`, built and started against a fresh or
@@ -17,14 +22,34 @@ Test fixtures for the import steps live in `docs/fork/testdata/`.
   `retc0rn/burp-mcp`, `retc0rn/mobsf-mcp`. The scanners themselves are NOT
   needed — the adapters fail connectivity checks gracefully.
 
+**Operator notes from the 2026-12-05 run**
+
+- Avoid the OpenRouter alias `~moonshotai/kimi-latest` for workers/planners:
+  it produced degenerate output all session (dropped JSON keys it claimed to
+  have sent, garbage `"... ..."` padding, planner doom-loops that never closed
+  a trivial goal). `~deepseek/deepseek-flash-latest` completed every smoke
+  task cleanly, including routing-tool use and fact provenance. Pin exact
+  model versions in LLM profiles rather than moving aliases.
+- Tasks that are `running`, `paused` or `queued` cannot be moved between
+  projects (the workspace stays mounted — by design). Moves need a terminal
+  (`done`/`failed`/`timeout`) or never-started task; a short
+  `timeout_seconds` task is the cheap way to get one.
+- stdio MCP servers are refused under `ARTEX_SANDBOX=required` (by design,
+  clear error message) — run adapters over HTTP/SSE. Loopback MCP URLs need
+  `ARTEX_MCP_ALLOW_LOCAL=1` (SSRF guard).
+
 ---
 
 ## 0. Startup & migrations
 
-- [ ] Start the panel with `ARTEX_PG_DSN` pointing at your instance.
-- [ ] Server log shows migrations applied through `0037_evidence_coverage`
+- [x] Start the panel with `ARTEX_PG_DSN` pointing at your instance.
+- [x] Server log shows migrations applied through `0037_evidence_coverage`
       (no ERROR lines from the migrator).
-- [ ] Log in; the sidebar shows **Projects** and, under System,
+      **Run:** fresh-DB startup initially failed seeding builtin agents —
+      `agents_role_ck` excluded the `reviewer` role. Fixed (`22ca9929`,
+      migration `0038_agents_role_reviewer.sql`); migrations now apply through
+      0038 and 9 builtin agents seed.
+- [x] Log in; the sidebar shows **Projects** and, under System,
       **Execution Profiles**.
 
 *If it fails:* migration errors print the failing file name; check for a
@@ -32,21 +57,37 @@ hand-modified `findings` table on an old dev database.
 
 ## 1. WS4 — Projects & segregation
 
-- [ ] **Projects → New project**: client `Acme`, name `Acme Q1 external`,
+- [x] **Projects → New project**: client `Acme`, name `Acme Q1 external`,
       create. It appears in the list with 0 tasks.
-- [ ] Create a task, set **Project (engagement)** to the new project.
+      **Run:** created via API; slug `acme-q1-external`, workspace
+      `projects/acme/acme-q1-external`. UI bug spotted: the auto-opened "Edit
+      project" dialog renders header-only and its Close button is dead until a
+      page reload (filed).
+- [x] Create a task, set **Project (engagement)** to the new project.
       Expected: the task workspace is created under
       `data/projects/acme/acme-q1-external/` (not `data/tasks/<id>`), and the
       overview tab shows "Part of Acme Q1 external; the workspace nests under
       data/projects/…".
-- [ ] Sidebar project switcher: select the project; task list filters to it;
+      **Run:** task #2 verified both on disk and in the overview text.
+- [x] Sidebar project switcher: select the project; task list filters to it;
       "All projects" restores the full list.
-- [ ] Move the task to "No project". Expected: the workspace moves back to
+- [x] Move the task to "No project". Expected: the workspace moves back to
       `data/tasks/<id>` on disk (check the filesystem).
-- [ ] Archive the project → it disappears from the switcher default view;
+      **Run:** verified on task #3 (terminal state, `timeout`) in BOTH
+      directions — `data/projects/otherco/otherco-q1-internal/tasks/3` →
+      `data/tasks/3` → back, contents (`main/`, `i51/`) intact. Note: the move
+      initially failed with "destination workspace already exists" because the
+      artex-runner scratch shared `./data/tasks` — fixed by giving the runner
+      its own scratch tree (`3cf9ae15`, compose now uses `./data/runner/`).
+- [x] Archive the project → it disappears from the switcher default view;
       Reactivate brings it back.
-- [ ] Create a second project `OtherCo` and a task in it. Confirm the two
+      **Run:** archived project left `GET /api/projects` default listing;
+      reactivation restored it.
+- [x] Create a second project `OtherCo` and a task in it. Confirm the two
       tasks' workspaces are disjoint directories.
+      **Run:** `data/projects/acme/acme-q1-external/tasks/2` vs
+      `data/projects/otherco/otherco-q1-internal/tasks/3` — disjoint, nested
+      `projects/<client>/<slug>/tasks/<id>` as designed.
 
 *If it fails:* workspace moves are logged at `[projects]`; a failed move
 leaves the task untouched and reports the error in the UI.
@@ -55,30 +96,57 @@ leaves the task untouched and reports the error in the UI.
 
 Setup: **System → Execution Profiles → Add profile**.
 
-- [ ] Name `kali-external`, host/user of your Linux VM, auth = SSH private key
+- [x] Name `kali-external`, host/user of your Linux VM, auth = SSH private key
       (paste a PEM). Save. Expected: "host key pinned on first connect" state
       after the first **Test**; the key fingerprint is shown for verification.
-- [ ] **Test** button returns `{name}: connected in {ms} ms` with the remote
+      **Run:** profile `local-kali` (`kali@192.168.0.102`, password auth —
+      password path exercised instead of key). First **Test** pinned the
+      `ecdsa-sha2-nistp256` host key via TOFU and persisted it on the profile.
+- [x] **Test** button returns `{name}: connected in {ms} ms` with the remote
       `uname` line.
+      **Run:** `{"ok": true, "latency_ms": 247}`. Deviation: the response
+      carries no remote `uname` line (UX gap vs this checklist, filed).
 - [ ] Edit the profile and set **Upstream proxy** to `http://squid:3128`
       (or leave empty for the evidence-coverage test below — decide now).
-- [ ] **Command routing rules**: add a rule `hashcat` → this profile.
-- [ ] Create a task (no project binding), bind its **Execution profile** to
+      **Run:** NOT TESTED — needs the real squid endpoint (operator input).
+- [x] **Command routing rules**: add a rule `hashcat` → this profile.
+      **Run:** rule created (`PUT /api/exec-route-rules`). Live routing then
+      failed silently — every Bash call reaches the router as
+      `["bash","-c",script]` so argv[0] was always `bash`. Fixed by unwrapping
+      the shell wrapper before matching (`e87a903f`); afterwards
+      `hashcat --version` executed on the Kali VM (`stdout: v6.2.6`) while
+      `hostname` stayed in the worker container.
+- [x] Create a task (no project binding), bind its **Execution profile** to
       `kali-external` in the overview tab. Run the task with a goal that makes
       the worker run shell commands (e.g. "run `whoami` and `uname -a`").
       Expected: commands execute on the VM, and full transcripts (argv,
       timing, stdout/stderr) appear in the task activity log.
-- [ ] **route_exec_profile park/approve**: with the task bound to the default
+      **Run:** task #9 inherited `exec_profile_id=1` from the Acme project's
+      per-type binding and ran entirely on the VM — transcript shows
+      `whoami → kali`, `hostname → kali`,
+      `Linux kali 6.11.2-amd64 … Kali 6.11.2-1kali1`. `exec_transcript`
+      activity rows carry argv/workdir/timing/exit code/stdout+stderr tails
+      and hashes.
+- [x] **route_exec_profile park/approve**: with the task bound to the default
       runner, ask the planner (via task chat) to "route this intent to the
       kali-external profile". Expected: the intent parks, an activity ask
       appears, and the overview tab shows the **Execution profile approvals**
       card with the profile name and reason. Click **Approve** → the intent
       runs on the VM. Repeat and click **Reject** → the intent runs locally.
+      **Run:** task #5 — planner called `route_exec_profile`, intent #71
+      parked, "EXEC ROUTE APPROVAL" ask posted; `POST …/exec-profile
+      {"approve":true}` → `SSH exec on local-kali: bash -c id (exit 0)`.
+      Task #6 — `{"approve":false}` on intent #83 → override dropped, intent
+      reclaimed and ran on the default runner (zero `exec_transcript` rows for
+      the task).
 - [ ] **Evidence coverage (§4.6)**: with the profile's upstream proxy EMPTY,
       run a task on the profile until a finding is recorded. Expected: the
       finding's API row and report show `evidence_coverage: transcript-only`
       and the report renders the transcript-only notice. With the proxy set
       (and the MITM proxy actually seeing traffic), the flag stays `proxied`.
+      **Run:** PARTIAL — SSH-routed intents were confirmed unproxied in the
+      router's tracking, but no SSH-routed intent produced a finding, so the
+      flag write itself is only code-reviewed (filed as a test gap).
 
 *If it fails:* SSH errors surface in the profile Test result and in the
 activity log; transcripts are per-exec activity entries; the approvals card
@@ -90,44 +158,74 @@ reads intent payloads (`exec_profile_pending`) from
 In a task, open the **Imports** tab. For each fixture in
 `docs/fork/testdata/` (upload via the UI, format auto/selected):
 
-- [ ] `nmap-sample.xml` → assets: host 10.10.10.10 with ports 445/88/8080.
-- [ ] `nessus-sample.nessus` → 1 high lead (EternalBlue, medium+ → lead) +
+- [x] `nmap-sample.xml` → assets: host 10.10.10.10 with ports 445/88/8080.
+- [x] `nessus-sample.nessus` → 1 high lead (EternalBlue, medium+ → lead) +
       1 low fact; host asset.
-- [ ] `burp-sample.xml` → 1 high lead (SQL injection) with **request/response
+- [x] `burp-sample.xml` → 1 high lead (SQL injection) with **request/response
       evidence preserved** in the traffic store (open the lead → evidence).
-- [ ] `nuclei-sample.jsonl` → 2 leads (high + medium), info-level line is a
+      **Run:** `evidence_written: 1`; the exchange sits in the traffic store.
+      Note: `finding_traffic_bindings` stays empty — binding an external
+      exchange to a finding is a separate flow; the findings UI therefore
+      shows "Traffic evidence: 0" on the lead. `GET
+      /api/exploration/findings/{id}/traffic` 500'd on a column-count bug;
+      fixed (`358b9e26`).
+- [x] `nuclei-sample.jsonl` → 2 leads (high + medium), info-level line is a
       fact only.
-- [ ] `20251205_users.json` (bloodhound-json) → summary facts + bh graph;
+- [x] `20251205_users.json` (bloodhound-json) → summary facts + bh graph;
       `query_bloodhound` returns the SVC_DEPLOY → GenericAll → ADMINISTRATOR
       edge.
-- [ ] `mobsf-sample.json` → app asset `com.example.smokebank`, leads for the
+      **Run:** graph rows verified directly (`bh_nodes` 2, `bh_edges`
+      SVC_DEPLOY→GenericAll→ADMINISTRATOR). `query_bloodhound` itself was not
+      exercised by an agent run. Re-import originally failed on the staged
+      `name-N.json` rename; fixed (`51875d07`).
+- [x] `mobsf-sample.json` → app asset `com.example.smokebank`, leads for the
       high findings.
-- [ ] Re-upload `nessus-sample.nessus` → the import summary reports
+- [x] Re-upload `nessus-sample.nessus` → the import summary reports
       `leads_existing` / `facts_existing` (dedup, no duplicates).
-- [ ] Findings page: leads show **Lead · {scanner}** and the
+- [x] Findings page: leads show **Lead · {scanner}** and the
       "Imported from a scanner export…" tooltip; they are NOT findings until
       reproduced.
+      **Run:** 5 leads (4 High / 1 Medium), all `Unverified`, pending.
+      Import-path fact writes initially failed wholesale ("intent_id must be
+      an intent of this task"); fixed (`de8d78fb`), re-import verified
+      `facts_written` per fixture.
 
 *If it fails:* the import summary JSON (`Result` column) names the failing
 stage; server log tag is `[imports]`.
 
 ## 4. WS2 — Reviewer agent
 
-- [ ] Task overview → **Reviewer agent**: set "On failure". Run a task whose
+- [x] Task overview → **Reviewer agent**: set "On failure". Run a task whose
       worker fails an intent (or stop one mid-run). Expected: a review entry
       in the activity log; if the reviewer calls for redo, the intent is
       re-queued with guidance.
-- [ ] Set "Always" on a small task; confirm every terminal run gets a review
+      **Run:** task #7 used the finding gate (on-failure also triggers when a
+      run reports findings): worker reported a synthetic finding → reviewer
+      read the packet (`review_finding_detail`, `review_node_detail`), verdict
+      `accept`, and the per-finding verdict was applied to the DB
+      (`verification_note: "reviewer: Explicit synthetic smoke-test record…"`,
+      correctly left `unverified`). The redo/re-queue path did not trigger
+      naturally (reviewer accepted) — code-reviewed only.
+- [x] Set "Always" on a small task; confirm every terminal run gets a review
       entry (and the extra model call shows in token stats).
+      **Run:** task #8 — clean `done` run still got a full review (24
+      `reviewer` activity entries).
 
 ## 5. WS5 — Assessment types
 
-- [ ] Create tasks of type `internal`, `external`, and `mobile`.
+- [x] Create tasks of type `internal`, `external`, and `mobile`.
       Expected: the planner's goal decomposition differs by type (internal
       covers AD/BloodHound angles; mobile covers app analysis).
-- [ ] On the `Acme Q1 external` project, bind **Execution profile per
+      **Run:** tasks #9 (external), #10 (internal), #11 (mobile) all
+      accepted; decomposition follows each type's posture (external →
+      read-only perimeter recon framing; internal → local-recon framing;
+      mobile → static-analysis-only framing for the app).
+- [x] On the `Acme Q1 external` project, bind **Execution profile per
       assessment type**: external → `kali-external`. New external tasks in the
       project inherit the binding automatically.
+      **Run:** `PUT /api/projects/2/type-profiles/external {"exec_profile_id":1}`;
+      task #9 was created with `exec_profile_id: 1` automatically and all its
+      execs ran on the Kali VM (see §2).
 
 ## 6. WS6 — Scanner MCP adapters
 
@@ -142,18 +240,51 @@ Config (system settings → MCP servers, or config file):
 
 (burp-mcp / mobsf-mcp analogous — see each repo's README.)
 
-- [ ] With no scanner running: the `scanner-bridge` skill loads (skills list),
+- [x] With no scanner running: the `scanner-bridge` skill loads (skills list),
       adapter calls fail with a clean connectivity error, and the task keeps
       going.
+      **Run:** under `ARTEX_SANDBOX=required` stdio MCP is refused by design,
+      so the adapter was run in its HTTP mode (`NESSUS_MCP_TRANSPORT=http`,
+      port 8765) and registered as `transport: http` — 8 tools discovered and
+      cached (`mcp__nessus-mcp__adapter_info`, `list_scans`, `start_scan`,
+      `scan_status`, `stop_scan`, `fetch_results`, …). Loopback URLs need
+      `ARTEX_MCP_ALLOW_LOCAL=1`. Live adapter calls against a (nonexistent)
+      Nessus backend not exercised.
 - [ ] With a real Nessus/Burp/MobSF reachable: `adapter_info` returns the
       scanner version; a small `start_scan` → `scan_status` → `fetch_results`
       loop writes a report into the task workspace, which the Imports tab (or
       `ingest_scan_output`) then ingests as in §3.
+      **Run:** NOT TESTED — needs a reachable scanner (operator input).
 
 ---
+
+## Bugs fixed during the 2026-12-05 run
+
+| Commit | Area | Bug |
+| --- | --- | --- |
+| `22ca9929` | WS2 | `agents_role_ck` rejected the `reviewer` role → fresh-DB startup failure (migration 0038 added) |
+| `de8d78fb` | WS1 | Import-path fact writes failed on the owner-node kind check (nessus/nuclei/burp/mobsf/nmap wrote 0 facts) |
+| `51875d07` | WS1 | BloodHound re-import broke: staged `name-N.json` rename confused kind detection |
+| `358b9e26` | WS1 | `GetFinding`/export scans missed 2 columns → finding-traffic endpoint 500 |
+| `b99b7f2d` | WS4 | Runner never created per-intent workdirs → every worker Bash died with OCI chdir exit 127 |
+| `3cf9ae15` | WS4 | Runner scratch shared `./data/tasks` → blocked task moves to "No project" |
+| `e87a903f` | WS3 | argv-prefix route rules never fired: Bash execs arrive as `bash -c` and only argv[0] was matched |
 
 ## After the run
 
 File issues on `retc0rn/ARTEX` with the section number, the failing step, the
 server log excerpt, and (for pg issues) the migration state:
 `SELECT version FROM schema_migrations` (or the panel's startup log).
+
+### Filed after the 2026-12-05 run
+
+1. §1 — UI: "Edit project" dialog broken right after project creation.
+2. §2 — Profile Test response lacks the remote `uname` line the checklist/UI
+   copy promises.
+3. §2/§4.6 — `evidence_coverage: transcript-only` flag lacks a live test
+   (needs a finding from an SSH-routed intent).
+4. §4 follow-up — Sandbox mode has no worker→panel artifact sync: files a
+   worker writes live only in the runner scratch tree. Proposal: extend the
+   runner HTTP contract with the per-task `LocalTaskDir` (already carried for
+   panel-resident runners) so a co-located runner bind-mounts the panel's real
+   — possibly project-nested — task dir.
