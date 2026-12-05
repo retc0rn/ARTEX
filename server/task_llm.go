@@ -863,6 +863,52 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		pl.SetLeadLister(func(taskID int64, limit int) ([]db.LeadRow, error) {
 			return pg.UnverifiedLeads(taskID, limit)
 		})
+		// WS3 §4.3 rule 1: the planner routes open intents onto exec profiles;
+		// overrides that differ from the task binding park the intent and ask
+		// the operator (decision endpoint activates or drops the override).
+		pl.SetExecRouter(&agent.ExecRouteBackend{
+			ResolveProfile: func(ref string) (*agent.ExecProfileRef, error) {
+				var p db.ExecProfile
+				var err error
+				if id, perr := strconv.ParseInt(ref, 10, 64); perr == nil && id > 0 {
+					p, err = pg.GetExecProfile(id)
+				} else {
+					p, err = pg.ExecProfileByName(ref)
+				}
+				if err != nil {
+					return nil, nil // unknown name/id: the tool reports "no profile matches"
+				}
+				if _, uerr := pg.ExecProfileUsable(p.ID); uerr != nil {
+					return nil, uerr
+				}
+				return &agent.ExecProfileRef{ID: p.ID, Name: p.Name}, nil
+			},
+			TaskBinding: func() *agent.ExecProfileRef {
+				tid, perr := strconv.ParseInt(t.ID, 10, 64)
+				if perr != nil || tid <= 0 {
+					return nil
+				}
+				pid, err := pg.TaskExecProfile(tid)
+				if err != nil || pid == nil {
+					return nil
+				}
+				p, err := pg.GetExecProfile(*pid)
+				if err != nil {
+					return &agent.ExecProfileRef{ID: *pid}
+				}
+				return &agent.ExecProfileRef{ID: p.ID, Name: p.Name}
+			},
+			SetRoute: func(intentID int64, active *int64, pending *agent.ExecProfileRef, reason string) error {
+				var pm map[string]any
+				if pending != nil {
+					pm = map[string]any{"id": pending.ID, "name": pending.Name, "reason": reason}
+				}
+				return t.Store.SetIntentExecRoute(intentID, active, pm, reason)
+			},
+			EmitAsk: func(text string) {
+				s.engine.emitActivity(t, askOperatorActivity(text, nil, nil))
+			},
+		})
 	}
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative

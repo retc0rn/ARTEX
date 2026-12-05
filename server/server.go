@@ -936,6 +936,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Authenticated, s.updateTaskLLMProfiles)
 	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Authenticated, s.taskLLMResolutionHandler)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Authenticated, s.controlIntent)
+	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/exec-profile", perm.Authenticated, s.decideIntentExecProfile)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
 	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
@@ -1499,6 +1500,86 @@ func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, result)
+}
+
+// decideIntentExecProfile resolves a parked per-intent exec-profile override
+// (WS3 §4.3 rule 1): the planner's route_exec_profile parks an intent whose
+// proposed profile differs from the task binding; this endpoint is the
+// operator's decision. Approve activates the override (payload exec_profile),
+// reject drops it; either way the intent becomes claimable again.
+func (s *Server) decideIntentExecProfile(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		writeErr(w, 409, "task is being deleted; cannot decide exec-profile overrides")
+		return
+	}
+	defer s.engine.decInflight(t.ID)
+
+	iid, err := strconv.ParseInt(r.PathValue("iid"), 10, 64)
+	if err != nil || iid <= 0 {
+		writeErr(w, 400, "bad intent id")
+		return
+	}
+	var req struct {
+		Approve bool `json:"approve"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	node, err := t.Store.GetNode(iid)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if node == nil || node.Kind != db.KindIntent {
+		writeErr(w, 404, "intent not found in this task")
+		return
+	}
+	var p struct {
+		Pending struct {
+			ID     int64  `json:"id"`
+			Name   string `json:"name"`
+			Reason string `json:"reason"`
+		} `json:"exec_profile_pending"`
+	}
+	_ = json.Unmarshal(node.Payload, &p)
+	if p.Pending.ID <= 0 {
+		writeErr(w, 409, "intent has no pending exec-profile override")
+		return
+	}
+	who := s.approver(r)
+	if req.Approve {
+		pid := p.Pending.ID
+		if err := t.Store.SetIntentExecRoute(iid, &pid, nil, p.Pending.Reason); err != nil {
+			writeErr(w, 409, err.Error())
+			return
+		}
+	} else {
+		if err := t.Store.SetIntentExecRoute(iid, nil, nil, ""); err != nil {
+			writeErr(w, 409, err.Error())
+			return
+		}
+	}
+	verb := "rejected"
+	if req.Approve {
+		verb = "approved"
+	}
+	s.engine.emitActivity(t, db.Activity{
+		NodeID:  &iid,
+		Worker:  "operator",
+		Kind:    "control",
+		Summary: fmt.Sprintf("exec-profile override %s by %s: intent #%d → profile %q (id %d)", verb, who, iid, p.Pending.Name, p.Pending.ID),
+	})
+	t.Notify() // the intent is claimable again; wake the task loop
+	writeJSON(w, 200, map[string]any{
+		"intent_id": iid, "approved": req.Approve,
+		"exec_profile_id": p.Pending.ID, "exec_profile_name": p.Pending.Name,
+	})
 }
 
 // rerunIntent re-runs an intent that did not succeed (blocked/exhausted/stopped): it is set back to open, the worker

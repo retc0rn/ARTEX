@@ -2463,3 +2463,71 @@ func (s *ExplorationStore) UpdateNodePayload(id int64, raw json.RawMessage) erro
 	_, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, string(raw), id, s.expID)
 	return err
 }
+
+// ---- WS3 §4.3 rule 1: per-intent exec-profile routing ----
+//
+// Payload keys: "exec_profile" (active override id the engine honors),
+// "exec_profile_pending" ({id,name,reason} awaiting operator approval — the
+// engine's claim loop skips parked intents), "exec_profile_reason".
+
+// IntentExecRouteParked reports whether the intent payload carries a pending
+// exec-profile override awaiting operator approval; parked intents are not
+// claimable until the operator decides (server decision endpoint).
+func IntentExecRouteParked(payload json.RawMessage) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	var p struct {
+		Pending json.RawMessage `json:"exec_profile_pending"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return false
+	}
+	return len(p.Pending) > 0 && string(p.Pending) != "null"
+}
+
+// SetIntentExecRoute rewrites an intent's exec-profile routing keys. active
+// (nil clears) is the live override; pending (nil clears) parks the intent for
+// operator approval. Only open intents of this exploration reroute — a running
+// or terminal intent is past the routing point.
+func (s *ExplorationStore) SetIntentExecRoute(intentID int64, active *int64, pending map[string]any, reason string) error {
+	n, err := s.GetNode(intentID)
+	if err != nil {
+		return err
+	}
+	if n == nil || n.Kind != KindIntent {
+		return fmt.Errorf("node %d is not an intent of this exploration", intentID)
+	}
+	if n.State != "open" {
+		return fmt.Errorf("intent %d is %s; only open intents can be (re)routed", intentID, n.State)
+	}
+	var p map[string]any
+	if len(n.Payload) > 0 {
+		if err := json.Unmarshal(n.Payload, &p); err != nil {
+			p = nil
+		}
+	}
+	if p == nil {
+		p = map[string]any{}
+	}
+	if active != nil && *active > 0 {
+		p["exec_profile"] = *active
+	} else {
+		delete(p, "exec_profile")
+	}
+	if len(pending) > 0 {
+		p["exec_profile_pending"] = pending
+	} else {
+		delete(p, "exec_profile_pending")
+	}
+	if reason != "" {
+		p["exec_profile_reason"] = reason
+	} else {
+		delete(p, "exec_profile_reason")
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return s.UpdateNodePayload(intentID, raw)
+}

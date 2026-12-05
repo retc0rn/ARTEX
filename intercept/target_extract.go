@@ -33,6 +33,9 @@ var noTargetTools = toolSet(
 	// scanner-import data: the BloodHound graph query reads the bh_* tables, the
 	// lead verdict writes a findings row — neither names a network target
 	"query_bloodhound", "resolve_lead",
+	// exec-profile routing: the input is an intent id + a profile name, never
+	// a network target (WS3)
+	"route_exec_profile",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	// cross-task orchestration, findings and retests (server)
