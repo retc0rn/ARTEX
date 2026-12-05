@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -639,12 +640,64 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 	return nil
 }
 
+// execWorkdirRel validates req.Workdir as a path under the worker's /workspace
+// mount and returns it relative to /workspace ("" for the root). Anything else
+// is rejected: the workdir is panel-supplied and must never escape the task
+// workspace bind mount.
+func execWorkdirRel(workdir string) (string, error) {
+	trimmed := strings.TrimSpace(workdir)
+	if trimmed == "" {
+		return "", nil
+	}
+	w := path.Clean("/" + trimmed)
+	if w == "/workspace" {
+		return "", nil
+	}
+	rel := strings.TrimPrefix(w, "/workspace/")
+	if rel == w || rel == "" || rel == "." || strings.HasPrefix(rel, "../") || rel == ".." {
+		return "", fmt.Errorf("exec workdir %q escapes /workspace", workdir)
+	}
+	return rel, nil
+}
+
+// ensureExecWorkdir creates the exec working directory inside the runner-side
+// task workspace when it is missing. The panel pre-creates per-intent run dirs
+// on its own filesystem (ensureRunDir), but a remote runner never sees that —
+// and project-nested task dirs are never shared with the runner at all — so
+// the runner must provision container workdirs itself or docker exec fails
+// with an OCI "chdir to cwd" error (exit 127).
+func (b *DockerBackend) ensureExecWorkdir(taskID, workdir string) error {
+	rel, err := execWorkdirRel(workdir)
+	if err != nil {
+		return err
+	}
+	if rel == "" {
+		return nil
+	}
+	dir := filepath.Join(b.localTaskDir(taskID), filepath.FromSlash(rel))
+	if !strings.HasPrefix(filepath.Clean(dir)+string(filepath.Separator), filepath.Clean(b.localTaskDir(taskID))+string(filepath.Separator)) {
+		return fmt.Errorf("exec workdir %q escapes the task workspace", workdir)
+	}
+	if err := os.MkdirAll(dir, 0o775); err != nil {
+		return fmt.Errorf("mkdir exec workdir: %w", err)
+	}
+	// Leaf chown is enough: intermediate components already exist (owned by the
+	// worker UID from ensureTask) and rel is a single leaf in practice.
+	if err := os.Chown(dir, WorkerUID, WorkerGID); err != nil {
+		log.Printf("[runner] chown exec workdir %s: %v", dir, err)
+	}
+	return nil
+}
+
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	start := time.Now()
 	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
 	if err != nil {
+		return ExecResponse{}, err
+	}
+	if err := b.ensureExecWorkdir(taskID, req.Workdir); err != nil {
 		return ExecResponse{}, err
 	}
 	tc.cleanupMu.Lock()
