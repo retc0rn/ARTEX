@@ -1,0 +1,24 @@
+{
+  "app_name": "SmokeBank",
+  "package_name": "com.example.smokebank",
+  "version_name": "2.3.1",
+  "md5": "0123456789abcdef0123456789abcdef",
+  "permissions": {
+    "android.permission.INTERNET": {"status": "normal", "description": "full network access"},
+    "android.permission.READ_CONTACTS": {"status": "dangerous", "description": "read contacts"}
+  },
+  "manifest_analysis": {
+    "manifest_findings": [
+      {"rule": "exported_activity", "title": "Exported Activity", "severity": "high",
+       "description": "Activity com.example.smokebank.TransferActivity is exported and not permission-protected."}
+    ]
+  },
+  "code_analysis": {
+    "findings": {
+      "hardcoded_secret": {"files": {"com/example/smokebank/Api.java": "42"},
+                           "metadata": {"severity": "high", "description": "Hardcoded API key"}},
+      "webview_ssl_ignore": {"files": {"com/example/smokebank/Web.java": "17"},
+                             "metadata": {"severity": "warning", "description": "WebView ignores SSL errors"}}
+    }
+  }
+}

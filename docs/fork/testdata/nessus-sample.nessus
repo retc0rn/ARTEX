@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<NessusClientData_v2>
+  <Report name="smoke-scan">
+    <ReportHost name="10.10.10.10">
+      <HostProperties>
+        <tag name="host-ip">10.10.10.10</tag>
+        <tag name="host-fqdn">dc01.example.local</tag>
+        <tag name="operating-system">Microsoft Windows Server 2019</tag>
+      </HostProperties>
+      <ReportItem port="445" protocol="tcp" svc_name="cifs" severity="3" pluginID="97833" pluginName="MS17-010 EternalBlue SMB Remote Code Execution">
+        <synopsis>The remote host is missing the MS17-010 security update.</synopsis>
+        <description>The remote host is vulnerable to EternalBlue (SMBv1).</description>
+        <solution>Apply the MS17-010 security update.</solution>
+        <plugin_output>SMBv1 is enabled and the host is unpatched.</plugin_output>
+        <cve>CVE-2017-0144</cve>
+        <cvss_base_score>9.3</cvss_base_score>
+      </ReportItem>
+      <ReportItem port="443" protocol="tcp" svc_name="https" severity="1" pluginID="26928" pluginName="SSL Weak Cipher Suites Supported">
+        <synopsis>The remote service supports weak SSL ciphers.</synopsis>
+        <plugin_output>TLSv1.0: TLS_RSA_WITH_3DES_EDE_CBC_SHA</plugin_output>
+      </ReportItem>
+    </ReportHost>
+  </Report>
+</NessusClientData_v2>

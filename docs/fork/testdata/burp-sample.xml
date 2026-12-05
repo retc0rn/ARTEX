@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<issues burpVersion="2025.10" exportTime="Fri Dec 05 01:00:00 EST 2025">
+  <issue>
+    <serialNumber>1001</serialNumber>
+    <type>134217728</type>
+    <name><![CDATA[SQL injection]]></name>
+    <host ip="93.184.216.34">https://in-scope.example.com</host>
+    <path><![CDATA[/login]]></path>
+    <severity>High</severity>
+    <confidence>Certain</confidence>
+    <issueBackground><![CDATA[SQL injection in the username parameter.]]></issueBackground>
+    <requestresponse>
+      <request base64="true">R0VUIC9sb2dpbj91c2VyPSdcIEhUVFAvMS4xDQpIb3N0OiBpbi1zY29wZS5leGFtcGxlLmNvbQ0KDQo=</request>
+      <response base64="true">SFRUUC8xLjEgNTAwIEludGVybmFsIFNlcnZlciBFcnJvcg0KDQpTUUwgc3ludGF4IGVycm9y</response>
+    </requestresponse>
+  </issue>
+  <issue>
+    <serialNumber>1002</serialNumber>
+    <type>8389120</type>
+    <name><![CDATA[Cookie without Secure flag]]></name>
+    <host ip="93.184.216.34">https://in-scope.example.com</host>
+    <path><![CDATA[/]]></path>
+    <severity>Low</severity>
+    <confidence>Firm</confidence>
+  </issue>
+</issues>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<nmaprun scanner="nmap" args="nmap -sV -oX nmap-sample.xml 10.10.10.10" start="1764892800" version="7.94">
+  <host starttime="1764892800" endtime="1764892860">
+    <status state="up" reason="echo-reply"/>
+    <address addr="10.10.10.10" addrtype="ipv4"/>
+    <hostnames><hostname name="dc01.example.local" type="PTR"/></hostnames>
+    <ports>
+      <port protocol="tcp" portid="445">
+        <state state="open" reason="syn-ack"/>
+        <service name="microsoft-ds" product="Windows Server 2019 SMB"/>
+      </port>
+      <port protocol="tcp" portid="88">
+        <state state="open" reason="syn-ack"/>
+        <service name="kerberos-sec"/>
+      </port>
+      <port protocol="tcp" portid="8080">
+        <state state="open" reason="syn-ack"/>
+        <service name="http" product="Apache Tomcat" version="9.0.65"/>
+      </port>
+    </ports>
+  </host>
+  <runstats><finished time="1764892860" summary="Nmap done"/></runstats>
+</nmaprun>

