@@ -288,3 +288,27 @@ server log excerpt, and (for pg issues) the migration state:
    runner HTTP contract with the per-task `LocalTaskDir` (already carried for
    panel-resident runners) so a co-located runner bind-mounts the panel's real
    — possibly project-nested — task dir.
+
+## Addendum 2026-12-05 (evening) — nuclei integration live validation
+
+The nuclei-mcp adapter (github.com/retc0rn/nuclei-mcp) was validated end to end
+against a real nuclei v3.11.1 binary on this host, registered in the panel as
+MCP id 23 (`http://127.0.0.1:8768/mcp`, enabled; visibility via the
+scanner-bridge skill like the other adapters).
+
+Loop (adapter → scan → fetch → ingest), all live:
+
+1. `adapter_info` → real `nuclei -version` output (v3.11.1).
+2. `start_scan(targets=http://127.0.0.1:8899, templates=artex-validation-match,
+   include_rr=true)` → `scan_status` → `completed`, `results: 1`,
+   `by_severity: {medium: 1}`.
+3. `fetch_results(dest_path=…/tasks/4/imports/nuclei-live.jsonl)` → the raw
+   JSONL landed verbatim in the task workspace (OUTPUT_ROOT confinement held;
+   escape refused).
+4. `POST /api/tasks/4/imports?format=nuclei-jsonl` →
+   `assets_written: 1, facts_written: 1, leads_written: 1, evidence_written: 1`.
+   - Lead: findings id 13, medium, pending, source `scanner:nuclei`,
+     name "ARTEX validation matcher".
+   - Evidence: the `-irr` request/response pair streams into the traffic store
+     (exchange `1796531167-0001`, `GET http://127.0.0.1:8899/val`, status 200,
+     full raw req/resp incl. the `validation-ok` body preserved).
