@@ -432,6 +432,13 @@ type nucleiResult struct {
 	MatchedAt   string   `json:"matched-at"`
 	MatcherName string   `json:"matcher-name"`
 	Extracted   []string `json:"extracted-results"`
+	IP          string   `json:"ip"`
+	Timestamp   string   `json:"timestamp"`
+	CurlCommand string   `json:"curl-command"`
+	// Request/Response are the raw HTTP pair nuclei embeds per result when it
+	// runs with -irr; they stream into the evidence store like Burp's pairs.
+	Request  string `json:"request"`
+	Response string `json:"response"`
 }
 
 // addNuclei records one nuclei result as a fact, and the scanned target (not
@@ -453,6 +460,11 @@ func (s *scanIngest) addNuclei(line []byte) {
 	tid := bbotToken(r.TemplateID)
 	if tid == "" || host == "" {
 		s.Skipped++
+		return
+	}
+	// Optional host filter: out-of-scope results are counted, never ingested.
+	if !s.hostAllowed(host) {
+		s.Filtered++
 		return
 	}
 	sev := strings.ToLower(r.Info.Severity)
@@ -479,8 +491,22 @@ func (s *scanIngest) addNuclei(line []byte) {
 		assetKey = "host:" + host
 	}
 	s.trackAsset(assetKey)
-	detail := map[string]any{"name": r.Info.Name, "host": stripUserinfo(r.Host), "matched_at": stripUserinfo(r.MatchedAt),
+	// Evidence: -irr results carry their raw request/response pair; attach it
+	// at import time like Burp's pairs (deduped within the file, oversized
+	// messages keep their head and count as truncated).
+	matched := stripUserinfo(r.MatchedAt)
+	s.addEvidence(matched, []byte(r.Request), []byte(r.Response))
+	detail := map[string]any{"name": r.Info.Name, "host": stripUserinfo(r.Host), "matched_at": matched,
 		"matcher_name": r.MatcherName, "extracted_results": r.Extracted}
+	if ip := net.ParseIP(r.IP); ip != nil {
+		detail["ip"] = ip.String()
+	}
+	if r.Timestamp != "" {
+		detail["timestamp"] = r.Timestamp
+	}
+	if r.CurlCommand != "" {
+		detail["curl_command"] = r.CurlCommand
+	}
 	s.note("results", tid+" ("+sev+") on "+host)
 	s.fact(fmt.Sprintf("nuclei: template %s (severity %s) matched on %s; unverified scanner result", tid, sev, host), detail)
 	// Medium and above also queue an unverified lead; dedup on template+match.

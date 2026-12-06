@@ -573,7 +573,7 @@ web/src/app/(main)/function/tasks/       project filter + new-task default
 
 ## 7. WS6 — Scanner control plane
 
-Goal: let agents drive deterministic scanners (Nessus, Burp, MobSF) through a small,
+Goal: let agents drive deterministic scanners (Nessus, Burp, MobSF, nuclei) through a small,
 stable tool surface, with results landing in the task workspace and flowing through the
 WS1 ingestion machinery — coverage without spending tokens on what a scanner does better.
 
@@ -669,16 +669,31 @@ scan/status/stop/results; proxy-history pull is a v2 candidate.
 dynamic endpoints (`dynamic/start_analysis`, `android/adb_command`, `frida/*`) are a v2
 candidate aligned with the mobile-assessment skill.
 
+**nuclei-mcp** — nuclei is a CLI, not a daemon, so this adapter owns the processes
+instead of wrapping a REST API: `start_scan` spawns nuclei with a targets list file
+(`-l`, `-jsonl -o`, `-rl`, `-duc`, `-silent`; `-t`/`-tags`/`-s` as given) and
+`scan_status` polls the process plus the JSONL so far (result + severity counts).
+`fetch_results` delivers the raw JSONL verbatim → WS1 `nuclei-jsonl` reader; a stopped
+scan still delivers its partial output (`partial: true`) — evidence is never dropped.
+`include_rr` turns on nuclei's `-irr`: each result then carries its raw request/response
+pair, which the `nuclei-jsonl` reader streams into the traffic store as evidence
+(deduped within the file, oversized messages keep their head and count as truncated)
+alongside the typed `ip`/`timestamp`/`curl-command` detail fields. `NUCLEI_EXTRA_FLAGS`
+(e.g. `-proxy` for an upstream Squid) is appended to every scan, keeping the proxy
+concern adapter-side like Burp's own upstream config. No credentials needed — nuclei
+has none.
+
 ### 7.5 Agent-facing workflow
 
-New managed skill `scanner-bridge` with `mcps: [nessus-mcp, burp-mcp, mobsf-mcp]` so
+New managed skill `scanner-bridge` with `mcps: [nessus-mcp, burp-mcp, mobsf-mcp, nuclei-mcp]` so
 adapter tools stay locked until the skill loads. The skill teaches the loop: check
 `adapter_info` → confirm scope → `start_scan` → poll `scan_status` → `fetch_results`
 into the task workspace → `ingest_scan_output` → leads stay unverified and flow through
 the planner sweep and reviewer gate. The per-type guidance blocks (WS5) name the
-relevant scanner per assessment type (external/internal → Nessus; webapp/api → Burp;
-mobile → MobSF), and the planner's coverage check can propose a "run baseline scan"
-intent when an assessment starts with no imports of the matching kind — subject to the
+relevant scanner per assessment type (external/internal → Nessus; webapp/api → Burp for
+the proxied deep dive plus nuclei for template-based web coverage; mobile → MobSF), and
+the planner's coverage check can propose a "run baseline scan" intent when an
+assessment starts with no imports of the matching kind — subject to the
 normal approval gates, never automatic.
 
 ### 7.6 Repo layout
@@ -690,6 +705,7 @@ Separate small repo per adapter (as sketched), each self-contained with its own 
 retc0rn/nessus-mcp
 retc0rn/burp-mcp
 retc0rn/mobsf-mcp
+retc0rn/nuclei-mcp
 ```
 
 In this fork: `skills/scanner-bridge/SKILL.md`, this document, and a
@@ -708,3 +724,6 @@ In this fork: `skills/scanner-bridge/SKILL.md`, this document, and a
   view, never destructive (locked 2026-12-04).
 - **locked**: results always enter via WS1 ingestion; imported items stay unverified
   leads until the reviewer loop promotes them.
+- **locked**: the nuclei adapter owns CLI processes rather than wrapping a REST API
+  (nuclei has none); `-irr` request/response pairs stream into the traffic store as
+  evidence at ingest time (locked 2026-12-05).

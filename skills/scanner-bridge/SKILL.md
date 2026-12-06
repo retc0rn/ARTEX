@@ -1,15 +1,17 @@
 ---
 name: scanner-bridge
-description: Invoke this skill to drive deterministic scanners (Nessus, Burp Suite, MobSF) through their MCP adapters — launching baseline scans, polling status, pulling raw reports into the task workspace, and ingesting them as unverified leads.
-mcps: nessus-mcp, burp-mcp, mobsf-mcp
+description: Invoke this skill to drive deterministic scanners (Nessus, Burp Suite, MobSF, nuclei) through their MCP adapters — launching baseline scans, polling status, pulling raw reports into the task workspace, and ingesting them as unverified leads.
+mcps: nessus-mcp, burp-mcp, mobsf-mcp, nuclei-mcp
 ---
 
 # Scanner bridge playbook
 
 Use when a scan should be launched or its results pulled from a deterministic
 scanner instead of burned on agent tokens: Nessus for external/internal VA,
-Burp Suite for webapp/api, MobSF for mobile static analysis. The scanner MCP
-adapters (nessus-mcp, burp-mcp, mobsf-mcp) unlock when this skill loads.
+Burp Suite for webapp/api, MobSF for mobile static analysis, nuclei for fast
+template-based web coverage (CVEs, exposures, misconfigs, tech detection).
+The scanner MCP adapters (nessus-mcp, burp-mcp, mobsf-mcp, nuclei-mcp) unlock
+when this skill loads.
 
 ---
 
@@ -44,8 +46,16 @@ adapters (nessus-mcp, burp-mcp, mobsf-mcp) unlock when this skill loads.
      derived view.
    - MobSF: `start_scan(file_path)` blocks until analysis completes →
      `fetch_results(hash, dest_path=...)` (JSON + PDF).
+   - nuclei: `start_scan(targets, severity, tags, templates, include_rr=true)`
+     → poll `scan_status` until `completed`. Targets are URLs/hosts; narrow
+     with `-s` severity and `-tags`/`-t` template selection instead of running
+     the full template set. Keep `include_rr` on when evidence completeness
+     matters: every result then carries its raw request/response, which the
+     ingest streams into the traffic store. A stopped scan still delivers its
+     partial JSONL (`partial: true`) — evidence is never dropped.
 3. `fetch_results(..., dest_path="<task workspace>/imports/<scanner>-<name>")`.
-4. `ingest_scan_output` with the matching reader type.
+4. `ingest_scan_output` with the matching reader type (`nessus-xml`, `burp-xml`,
+   `mobsf-json`, `nuclei-jsonl`).
 5. Hand off: the planner's lead sweep turns unverified leads into verification
    intents; the reviewer gates promotion to findings.
 

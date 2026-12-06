@@ -393,3 +393,57 @@ func TestScanIngestItemCap(t *testing.T) {
 			len(s.Assets)+len(s.Facts), s.Events, s.OverCap, s.Truncated, scanMaxItems, scanMaxItems/2)
 	}
 }
+
+// nuclei -irr output: raw request/response pairs become evidence exchanges,
+// deduped within the file; the typed ip/timestamp/curl-command fields land in
+// the fact detail as stored data.
+func TestScanIngestNucleiEvidence(t *testing.T) {
+	const irr = `{"template-id":"cve-2099-0001","info":{"name":"Exploit","severity":"critical"},"host":"https://scan-ingest.example.com","matched-at":"https://scan-ingest.example.com/login","matcher-name":"status","ip":"198.51.100.77","timestamp":"2026-01-01T00:00:00Z","curl-command":"curl -X GET https://scan-ingest.example.com/login","request":"GET /login HTTP/1.1\r\nHost: scan-ingest.example.com\r\n\r\n","response":"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"}
+{"template-id":"cve-2099-0001","info":{"name":"Exploit","severity":"critical"},"host":"https://scan-ingest.example.com","matched-at":"https://scan-ingest.example.com/login","request":"GET /login HTTP/1.1\r\nHost: scan-ingest.example.com\r\n\r\n","response":"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"}
+{"template-id":"tech-detect","info":{"name":"Detect","severity":"info"},"host":"https://scan-ingest.example.com","matched-at":"https://scan-ingest.example.com/"}
+`
+	s := parseScan(t, "nuclei-jsonl", irr)
+	// Two evidence lines but one pair after in-file dedup; the bare line adds none.
+	if len(s.Exchanges) != 1 || s.EvidenceDropped != 0 {
+		t.Fatalf("exchanges=%d dropped=%d, want 1 0", len(s.Exchanges), s.EvidenceDropped)
+	}
+	ex := s.Exchanges[0]
+	if ex.Method != "GET" || ex.Status != 200 || ex.ResponseBody != "hello" ||
+		ex.URL != "https://scan-ingest.example.com/login" || ex.RequestHeaders["host"] != "scan-ingest.example.com" {
+		t.Fatalf("exchange parsed wrong: %+v", ex)
+	}
+	d, _ := strconv.Unquote(s.Facts[0].Detail)
+	if !strings.Contains(d, `"ip":"198.51.100.77"`) || !strings.Contains(d, `"timestamp":"2026-01-01T00:00:00Z"`) ||
+		!strings.Contains(d, `"curl_command":"curl -X GET`) {
+		t.Fatalf("nuclei detail lost the typed fields: %s", d)
+	}
+	// The lead payload keeps the scanner-native dedup key on template+match;
+	// both critical lines queue one lead each (dedup happens at persistence).
+	if len(s.Leads) != 2 || s.Leads[0].Dedup != "cve-2099-0001|https://scan-ingest.example.com/login" ||
+		s.Leads[1].Dedup != s.Leads[0].Dedup {
+		t.Fatalf("leads %+v", s.Leads)
+	}
+}
+
+// The host filter refuses out-of-scope nuclei results (counted, never
+// ingested) and admits parent-domain matches.
+func TestScanIngestNucleiHostFilter(t *testing.T) {
+	s := newScanIngest()
+	s.hostFilter = []string{"other.example.org"}
+	if err := scanReaders["nuclei-jsonl"](strings.NewReader(nucleiFixture), s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Filtered != 2 || s.Events != 0 || len(s.hosts) != 0 || len(s.Assets) != 0 || len(s.Facts) != 0 || len(s.Exchanges) != 0 {
+		t.Fatalf("unrelated filter: filtered=%d events=%d hosts=%d assets=%d facts=%d exchanges=%d, want 2 0 0 0 0 0",
+			s.Filtered, s.Events, len(s.hosts), len(s.Assets), len(s.Facts), len(s.Exchanges))
+	}
+
+	s = newScanIngest()
+	s.hostFilter = []string{"example.com"}
+	if err := scanReaders["nuclei-jsonl"](strings.NewReader(nucleiFixture), s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Filtered != 0 || s.Events != 2 || len(s.hosts) != 1 {
+		t.Fatalf("parent-domain filter: filtered=%d events=%d hosts=%d, want 0 2 1", s.Filtered, s.Events, len(s.hosts))
+	}
+}
