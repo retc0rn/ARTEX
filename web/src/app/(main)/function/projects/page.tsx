@@ -53,6 +53,12 @@ export default function ProjectsPage() {
   const [companies, setCompanies] = React.useState<Company[]>([]);
   const [execProfiles, setExecProfiles] = React.useState<ExecProfile[]>([]);
   const [editor, setEditor] = React.useState<ProjectForm | null>(null);
+  // WS4 §5.4 bugfix: the sheet's open state is decoupled from the editor
+  // form. Opening sets both; closing only flips sheetOpen and keeps the form
+  // mounted so the close animation never re-renders with editor === null
+  // (which previously left a ghost "Edit project" sheet stuck open after
+  // create/save).
+  const [sheetOpen, setSheetOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
 
   const load = React.useCallback(async () => {
@@ -70,7 +76,7 @@ export default function ProjectsPage() {
     void load();
   }, [load]);
 
-  const openEdit = (p: ProjectWithStats) =>
+  const openEdit = (p: ProjectWithStats) => {
     setEditor({
       id: p.id,
       name: p.name,
@@ -79,6 +85,8 @@ export default function ProjectsPage() {
       defaultExecProfileId: p.default_exec_profile_id ? String(p.default_exec_profile_id) : "",
       artifactRoot: p.artifact_root ?? "",
     });
+    setSheetOpen(true);
+  };
 
   const save = async () => {
     if (!editor) return;
@@ -100,7 +108,7 @@ export default function ProjectsPage() {
         await api.updateProject(editor.id, input);
         toast.success(t("Project updated"));
       }
-      setEditor(null);
+      setSheetOpen(false);
       await load();
     } catch (err) {
       toast.error(t("Failed to save project: {error}", { error: (err as Error).message }));
@@ -157,7 +165,13 @@ export default function ProjectsPage() {
             <RefreshCwIcon className="size-4" />
             {t("Refresh")}
           </Button>
-          <Button size="sm" onClick={() => setEditor(emptyProjectForm)}>
+          <Button
+            size="sm"
+            onClick={() => {
+              setEditor(emptyProjectForm);
+              setSheetOpen(true);
+            }}
+          >
             <PlusIcon className="size-4" />
             {t("New project")}
           </Button>
@@ -222,10 +236,10 @@ export default function ProjectsPage() {
         </div>
       )}
 
-      <Sheet open={editor !== null} onOpenChange={(open) => !open && setEditor(null)}>
+      <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
         <SheetContent className="overflow-y-auto sm:max-w-md">
           <SheetHeader>
-            <SheetTitle>{editor?.id === null ? t("New project") : t("Edit project")}</SheetTitle>
+            <SheetTitle>{editor == null || editor.id === null ? t("New project") : t("Edit project")}</SheetTitle>
             <SheetDescription>
               {t("The workspace path (projects/<client>/<slug>) is fixed at creation; renaming never moves data.")}
             </SheetDescription>

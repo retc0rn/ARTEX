@@ -55,6 +55,10 @@ export default function ExecProfilesPage() {
   const [profiles, setProfiles] = React.useState<ExecProfile[]>([]);
   const [rules, setRules] = React.useState<ExecRouteRule[]>([]);
   const [editor, setEditor] = React.useState<ProfileForm | null>(null);
+  // Decoupled sheet open state (same fix as the projects page): closing only
+  // flips sheetOpen; the form stays mounted so the close animation never
+  // re-renders with a null editor and the sheet can't get stuck open.
+  const [sheetOpen, setSheetOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [testing, setTesting] = React.useState<number | null>(null);
   const [rulePrefix, setRulePrefix] = React.useState("");
@@ -74,7 +78,7 @@ export default function ExecProfilesPage() {
     void load();
   }, [load]);
 
-  const openEdit = (p: ExecProfile) =>
+  const openEdit = (p: ExecProfile) => {
     setEditor({
       id: p.id,
       name: p.name,
@@ -88,6 +92,8 @@ export default function ExecProfilesPage() {
       upstreamProxy: p.upstream_proxy,
       concurrency: String(p.concurrency),
     });
+    setSheetOpen(true);
+  };
 
   const save = async () => {
     if (!editor) return;
@@ -113,7 +119,7 @@ export default function ExecProfilesPage() {
       } else {
         await api.updateExecProfile(editor.id, body);
       }
-      setEditor(null);
+      setSheetOpen(false);
       await load();
     } catch (e) {
       toast.error(t("Failed to save the profile: {error}", { error: (e as Error).message }));
@@ -194,7 +200,14 @@ export default function ExecProfilesPage() {
               )}
             </CardDescription>
           </div>
-          <Button size="sm" variant="outline" onClick={() => setEditor({ ...emptyProfileForm })}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setEditor({ ...emptyProfileForm });
+              setSheetOpen(true);
+            }}
+          >
             <PlusIcon className="size-3.5" /> {t("Add profile")}
           </Button>
         </CardHeader>
@@ -319,7 +332,7 @@ export default function ExecProfilesPage() {
         </CardContent>
       </Card>
 
-      <Sheet open={editor !== null} onOpenChange={(open) => !open && setEditor(null)}>
+      <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
         <SheetContent className="overflow-y-auto sm:max-w-lg">
           <SheetHeader>
             <SheetTitle>{editor?.id == null ? t("Add execution profile") : t("Edit execution profile")}</SheetTitle>
@@ -408,7 +421,7 @@ export default function ExecProfilesPage() {
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <Button variant="outline" onClick={() => setEditor(null)}>
+                <Button variant="outline" onClick={() => setSheetOpen(false)}>
                   {t("Cancel")}
                 </Button>
                 <Button disabled={saving || !editor.name.trim() || !editor.host.trim() || !editor.username.trim()} onClick={() => void save()}>
