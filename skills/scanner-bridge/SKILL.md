@@ -44,6 +44,15 @@ when this skill loads.
      `fetch_results(dest_path=..., host_filter=[...])` when the engagement is
      host-scoped. The full report is always preserved; the filter only adds a
      derived view.
+     When `burp-mcp` is the **native PortSwigger MCP extension** (registered
+     as an SSE server against Burp itself, e.g. `http://127.0.0.1:9876/`) the
+     tool surface differs: no `start_scan`/`fetch_results`. Use
+     `get_proxy_http_history(_regex)`, `get_scanner_issues`,
+     `send_http1_request`/`create_repeater_tab_http2` for manual probes, and
+     `generate_collaborator_payload` + `get_collaborator_interactions` for
+     out-of-band confirmation. Treat scanner issues from it the same way:
+     unverified leads until confirmed, and preserve the raw request/response
+     into the traffic store when one pans out.
    - MobSF: `start_scan(file_path)` blocks until analysis completes →
      `fetch_results(hash, dest_path=...)` (JSON + PDF).
    - nuclei: `start_scan(targets, severity, tags, templates, include_rr=true)`
