@@ -151,7 +151,7 @@ export default function ExecProfilesPage() {
     try {
       const r = await api.testExecProfile(p.id);
       if (r.ok) {
-        toast.success(t("{name}: connected in {ms} ms", { name: p.name, ms: r.latency_ms }));
+        toast.success(t("{name}: connected in {ms} ms — {remote}", { name: p.name, ms: r.latency_ms, remote: r.remote ?? "" }));
       } else {
         toast.error(t("{name}: {error}", { name: p.name, error: r.error ?? t("connection failed") }));
       }

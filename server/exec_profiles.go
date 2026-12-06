@@ -201,10 +201,15 @@ func (s *Server) testExecProfile(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	pingErr := runner.Ping(ctx)
+	// PingInfo proves remote execution, not just connect+auth: the response
+	// carries the remote `uname -a` line.
+	uname, pingErr := runner.PingInfo(ctx)
 	out := map[string]any{
 		"ok":         pingErr == nil,
 		"latency_ms": time.Since(started).Milliseconds(),
+	}
+	if uname != "" {
+		out["remote"] = uname
 	}
 	if pingErr != nil {
 		out["error"] = pingErr.Error()

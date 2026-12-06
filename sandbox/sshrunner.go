@@ -173,6 +173,30 @@ func (r *SSHRunner) Ping(ctx context.Context) error {
 	return sess.Run("true")
 }
 
+// PingInfo verifies connectivity like Ping and returns the remote `uname -a`
+// line as proof of execution (capped; it is remote-supplied data).
+func (r *SSHRunner) PingInfo(ctx context.Context) (string, error) {
+	client, err := r.dial(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+	sess, err := client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer sess.Close()
+	out, err := sess.Output("uname -a")
+	if err != nil {
+		return "", err
+	}
+	s := strings.TrimSpace(string(out))
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s, nil
+}
+
 func (r *SSHRunner) dialSSH(ctx context.Context) (*ssh.Client, error) {
 	cfg, err := r.clientConfig()
 	if err != nil {

@@ -381,7 +381,7 @@ export const api = {
   updateExecProfile: (id: number, input: Partial<ExecProfileInput>) => patch<ExecProfile>(`/exec-profiles/${id}`, input),
   deleteExecProfile: (id: number) => del(`/exec-profiles/${id}`),
   testExecProfile: (id: number) =>
-    post<{ ok: boolean; latency_ms: number; error?: string }>(`/exec-profiles/${id}/test`),
+    post<{ ok: boolean; latency_ms: number; remote?: string; error?: string }>(`/exec-profiles/${id}/test`),
   // WS4 engagement projects: group tasks, own scope defaults and the default
   // exec profile, and nest task workspaces on disk (docs/fork/DESIGN.md §5).
   projects: () => get<{ projects: ProjectWithStats[] }>("/projects").then((r) => arr(r.projects)),
