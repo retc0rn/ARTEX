@@ -47,6 +47,15 @@ mattered for the target gate, see issues #5/#6).
   hit rate), 668 tool calls, 10,911s wall (hit the 3h deadline, settled
   cleanly to terminal `timeout`).
 
+## Environment note
+
+Juice Shop had a transient ~8-minute outage mid-run (unreachable
+18:43-18:51 UTC; cause unknown — possibly the container crashing under the
+combined load of nuclei + 3 workers + sqlmap). The affected worker detected
+it, called `ask_operator` with a copy-pastable check command, and the intent
+resumed cleanly after the operator reply. Good resilience behavior; the
+visibility gap it exposed is issue #5.
+
 ## Issues surfaced (see issues-2026-12-05.md)
 
 - #5 worker-rotation-paused intents never auto-resume (manual resume needed).

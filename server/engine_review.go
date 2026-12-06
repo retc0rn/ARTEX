@@ -176,8 +176,11 @@ func (e *Engine) reviewBeforeSettle(ctx context.Context, t *Task, intent *db.Nod
 	case agent.ReviewRedo:
 		redos, gerr := t.Store.SetIntentReviewGuidance(intent.ID, verdict.Guidance)
 		if gerr != nil {
-			log.Printf("[reviewer] task %s intent #%d: redo guidance not persisted (%v), accepting", t.ID, intent.ID, gerr)
-			return state
+			// Never silently accept a redo the worker will never see: park the
+			// intent for the operator instead (same surface as escalate).
+			log.Printf("[reviewer] task %s intent #%d: redo guidance not persisted (%v), escalating to operator", t.ID, intent.ID, gerr)
+			e.emitReviewEscalation(t, intent.ID, fmt.Sprintf("reviewer voted redo but the guidance could not be persisted (%v); the intent is paused rather than silently accepted. Guidance was: %s", gerr, verdict.Guidance))
+			return "paused"
 		}
 		if redos > db.MaxReviewRedos {
 			e.emitReviewEscalation(t, intent.ID, fmt.Sprintf("redo cap %d reached; last reviewer guidance: %s", db.MaxReviewRedos, verdict.Guidance))

@@ -26,14 +26,14 @@ func TestReviewStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	factID, err := ts.AddNode(KindFact, map[string]any{"summary": "observed"}, 0, "done", "worker", nil)
+	factID, err := ts.AddNode(KindFact, map[string]any{"summary": "observed"}, 0, "confirmed", "worker", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := ts.Link(intentID, RelYields, factID); err != nil {
 		t.Fatal(err)
 	}
-	findNodeID, err := ts.AddNode(KindFinding, map[string]any{"summary": "sqli"}, 0, "done", "worker", nil)
+	findNodeID, err := ts.AddNode(KindFinding, map[string]any{"summary": "sqli"}, 0, "confirmed", "worker", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

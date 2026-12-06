@@ -120,7 +120,7 @@ SET payload = jsonb_set(
         jsonb_set(payload, '{review_guidance}', to_jsonb($2::text)),
         '{review_redos}', to_jsonb(COALESCE((payload->>'review_redos')::int, 0) + 1))
 WHERE id=$1 AND exploration_id=$3 AND kind='intent'
-RETURNING payload`, guidance, id, s.expID).Scan(&raw)
+RETURNING payload`, id, guidance, s.expID).Scan(&raw)
 	if err != nil {
 		return 0, err
 	}

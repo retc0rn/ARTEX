@@ -99,7 +99,7 @@ func TestReviewGateFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	// one finding yielded by this intent
-	findNodeID, err := task.Store.AddNode(db.KindFinding, map[string]any{"summary": "sqli"}, 0, "done", "worker", nil)
+	findNodeID, err := task.Store.AddNode(db.KindFinding, map[string]any{"summary": "sqli"}, 0, "confirmed", "worker", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
