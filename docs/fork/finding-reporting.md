@@ -87,3 +87,29 @@ or traces, renders it inline. This keeps the trust boundary unchanged.
   `select a.key, p.version from agents a join agent_prompts p on p.id=a.current_prompt_id where a.key='reporter';`).
 - End-to-end quality of the new structure is validated on the next finding
   registration (reporter triggers on `report_finding`).
+
+## Follow-up (2026-12-07, post task #14)
+
+Task #14 (fresh Juice Shop E2E) produced 7 findings with BLUF reports.
+Operator feedback: the detailed report content was right but too long
+(10–14k chars each), and the findings **list** was confusing — it dumped the
+raw evidence JSON (`{"by": "work#3", "poc": "…"}`) into a `<pre>`.
+
+Fixes shipped in `45ec807b`:
+
+1. **EvidenceView component** (`web/src/components/evidence-view.tsx`):
+   evidence that parses as a JSON object is split into a meta-chip row (short
+   scalars like `by`/`proof_basis`) and labeled, scrollable code blocks
+   (`poc`, long text, nested structures); unparseable evidence keeps the raw
+   view. Wired into all three evidence render sites: task findings tab,
+   findings list expanded row, finding detail page.
+2. **Reporter length discipline** (prompt v3, flag `reporter_prompt_bluf_v2`):
+   60–120 line target; "say each thing exactly once" (cross-reference instead
+   of re-pasting); evidence limited to the decisive baseline+exploit exchange
+   with header/body trims noted; reproduction steps reference Evidence instead
+   of repeating responses.
+
+Observed on task #14: PoC download links were used in every report (1–5 per
+report) and workers recorded `poc/` artifact paths in evidence, but no
+screenshots were embedded — expected for this run's API-level findings; the
+screenshot path will be exercised by UI-visible findings (e.g. stored XSS).
