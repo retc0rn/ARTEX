@@ -101,6 +101,10 @@ type SSHRunner struct {
 	live   map[string]map[*liveSession]struct{} // taskID -> live sessions
 	synced map[string]bool                      // taskID workspace pushed at least once
 
+	// resolvedRoot caches the RemoteRoot with a leading "~" expanded against
+	// the remote home (see resolveRemoteRoot).
+	resolvedRoot string
+
 	// dial is the network seam (in-process server in tests).
 	dial func(ctx context.Context) (*ssh.Client, error)
 }
@@ -149,6 +153,59 @@ func NewSSHRunner(prof SSHProfile) (*SSHRunner, error) {
 	}
 	r.dial = r.dialSSH
 	return r, nil
+}
+
+// joinRemoteRoot expands a leading "~" in root against the remote home. The
+// runner quotes remote paths for the shell (quoteArgv), which disables tilde
+// expansion, so "~" must be resolved over the wire instead — otherwise
+// mkdir -p creates a literal "~" directory inside the home directory.
+func joinRemoteRoot(home, root string) string {
+	if root == "~" {
+		return home
+	}
+	if strings.HasPrefix(root, "~/") {
+		return strings.TrimRight(home, "/") + root[1:]
+	}
+	return root
+}
+
+// resolveRemoteRoot resolves a "~/"-prefixed RemoteRoot against the remote
+// home directory (login cwd) once per runner and caches the result.
+func (r *SSHRunner) resolveRemoteRoot(client *ssh.Client) error {
+	if !strings.HasPrefix(r.prof.RemoteRoot, "~") {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.resolvedRoot != "" {
+		return nil
+	}
+	sess, err := client.NewSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	out, err := sess.Output("pwd")
+	if err != nil {
+		return fmt.Errorf("resolve remote home: %w", err)
+	}
+	home := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(home, "/") {
+		return fmt.Errorf("resolve remote home: unexpected login directory %q", home)
+	}
+	r.resolvedRoot = joinRemoteRoot(home, r.prof.RemoteRoot)
+	return nil
+}
+
+// remoteRootAbs returns the resolved root when available (after the first
+// dial), falling back to the configured value.
+func (r *SSHRunner) remoteRootAbs() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.resolvedRoot != "" {
+		return r.resolvedRoot
+	}
+	return r.prof.RemoteRoot
 }
 
 // Profile returns a copy of the runner's profile (secrets included: callers are
@@ -266,7 +323,7 @@ func (r *SSHRunner) hostKeyCallback(_ string, _ net.Addr, key ssh.PublicKey) err
 // remoteRoot/taskID/sub, never escaping the task root. A workdir that is not
 // /workspace or below (invalid container path, traversal) maps to the root.
 func (r *SSHRunner) remoteDir(taskID, workdir string) string {
-	root := strings.TrimRight(r.prof.RemoteRoot, "/")
+	root := strings.TrimRight(r.remoteRootAbs(), "/")
 	base := root + "/" + taskID
 	if workdir != "/workspace" && !strings.HasPrefix(workdir, "/workspace/") {
 		return base
@@ -475,6 +532,9 @@ func (r *SSHRunner) Exec(ctx context.Context, taskID string, req ExecRequest) (E
 	}
 	defer client.Close()
 
+	if err := r.resolveRemoteRoot(client); err != nil {
+		return resp, err
+	}
 	dir := r.remoteDir(taskID, req.Workdir)
 
 	// Push-on-first-exec: mirror the panel task workspace up (WS3 §4.5).
@@ -657,6 +717,9 @@ func (r *SSHRunner) Delete(ctx context.Context, taskID string) error {
 		return err
 	}
 	defer client.Close()
+	if err := r.resolveRemoteRoot(client); err != nil {
+		return err
+	}
 	sess, err := client.NewSession()
 	if err != nil {
 		return err

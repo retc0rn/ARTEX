@@ -253,6 +253,11 @@ func (s *fakeSSHServer) serveSession(channel ssh.Channel, requests <-chan *ssh.R
 		s.mu.Unlock()
 		req.Reply(true, nil)
 		switch {
+		case cmd == "pwd":
+			// resolveRemoteRoot probe: answer with a realistic login home.
+			io.WriteString(channel, "/home/kali\n")
+			channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			return
 		case strings.Contains(cmd, "BLOCK_UNTIL_CLOSE"):
 			// Simulate a long-running command: print the pid line, then hold
 			// until the client closes the channel (Kill/timeout path). Note the
@@ -365,5 +370,36 @@ func TestSSHRunnerBadAuth(t *testing.T) {
 	r.prof.Password = "wrong"
 	if _, err := r.Exec(context.Background(), "13", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err == nil {
 		t.Fatal("bad credentials must fail the exec")
+	}
+}
+
+func TestJoinRemoteRoot(t *testing.T) {
+	for _, c := range []struct{ home, root, want string }{
+		{"/home/kali", "~", "/home/kali"},
+		{"/home/kali", "~/.artex/tasks", "/home/kali/.artex/tasks"},
+		{"/home/kali/", "~/x", "/home/kali/x"},
+		{"/home/kali", "/opt/artex", "/opt/artex"},
+		{"/home/kali", "~user/x", "~user/x"}, // only bare ~ expands; ~user stays literal
+	} {
+		if got := joinRemoteRoot(c.home, c.root); got != c.want {
+			t.Errorf("joinRemoteRoot(%q, %q) = %q, want %q", c.home, c.root, got, c.want)
+		}
+	}
+}
+
+// A "~/"-prefixed RemoteRoot must land in the real home once resolved, not in
+// a literal "~" directory (quoted paths don't tilde-expand remotely).
+func TestRemoteDirTildeResolution(t *testing.T) {
+	r, err := NewSSHRunner(SSHProfile{Host: "h", Username: "u", AuthKind: SSHAuthPassword, Password: "x", RemoteRoot: "~/.artex/tasks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Before the first dial the mapping uses the configured root verbatim.
+	if got := r.remoteDir("7", ""); got != "~/.artex/tasks/7" {
+		t.Fatalf("pre-resolution remoteDir = %q", got)
+	}
+	r.resolvedRoot = "/home/kali/.artex/tasks" // as resolveRemoteRoot would set
+	if got := r.remoteDir("7", "/workspace/sub"); got != "/home/kali/.artex/tasks/7/sub" {
+		t.Fatalf("post-resolution remoteDir = %q", got)
 	}
 }
