@@ -35,6 +35,12 @@ const (
 
 	DefaultLeaseWait = 120 * time.Second
 	MaxLeaseWait     = 300 * time.Second
+
+	// leaseHandoffGrace is the window after a lease turns stale during which
+	// only the longest-waiting registered waiter may acquire it, so a
+	// just-yielded holder cannot snatch the lease back before the waiter's
+	// next poll (waiters poll at 250ms, well under this grace).
+	leaseHandoffGrace = 5 * time.Second
 )
 
 // StatefulGuardEnabled reports whether the stateful target guard is enabled
@@ -75,6 +81,15 @@ type LeaseStatus struct {
 	LastHeartbeatAgeSeconds int64     `json:"last_heartbeat_age_seconds"`
 	TTLSeconds              int64     `json:"ttl_seconds"`
 	Stale                   bool      `json:"stale"`
+	// YieldRequested is true once another intent has registered as a waiter
+	// and the holder has already held the lease continuously for one full
+	// TTL: the guard stops extending lastBeat so the lease ages out and the
+	// longest waiter gets a turn. The holder should finish its in-flight
+	// mutation sequence (plant/verify/restore) and move to read-only work.
+	YieldRequested bool `json:"yield_requested"`
+	// WaiterCount is the number of other intents currently registered as
+	// waiting for this lease.
+	WaiterCount int `json:"waiter_count,omitempty"`
 }
 
 // WaitLeaseResult is returned by WaitForMutationLease / the wait_for_lease tool.
@@ -86,12 +101,14 @@ type WaitLeaseResult struct {
 	LastHeartbeatAgeSeconds int64  `json:"last_heartbeat_age_s"`
 	TTLSeconds              int64  `json:"ttl_s"`
 	Stale                   bool   `json:"stale"`
+	YieldRequested          bool   `json:"yield_requested,omitempty"`
 }
 
 type mutationLease struct {
-	intentID   int64
-	acquiredAt time.Time
-	lastBeat   time.Time
+	intentID       int64
+	acquiredAt     time.Time
+	lastBeat       time.Time
+	yieldRequested bool
 }
 
 // StatefulTargetGuard enforces two per-(task, host) safety invariants on
@@ -103,8 +120,9 @@ type mutationLease struct {
 //     heartbeats up to ARTEX_STATEFUL_LEASE_TTL_S); read-only calls remain parallel.
 type StatefulTargetGuard struct {
 	mu        sync.Mutex
-	leases    map[string]mutationLease // taskID+"\x00"+host -> lease entry
-	baselines map[string]bool          // taskID+"\x00"+host -> true once read-only GET completed
+	leases    map[string]mutationLease        // taskID+"\x00"+host -> lease entry
+	baselines map[string]bool                 // taskID+"\x00"+host -> true once read-only GET completed
+	waiters   map[string]map[int64]time.Time  // taskID+"\x00"+host -> waiter intentID -> first-wait time
 	now       func() time.Time
 	ttl       time.Duration
 }
@@ -113,6 +131,7 @@ func NewStatefulTargetGuard() *StatefulTargetGuard {
 	return &StatefulTargetGuard{
 		leases:    map[string]mutationLease{},
 		baselines: map[string]bool{},
+		waiters:   map[string]map[int64]time.Time{},
 		now:       time.Now,
 	}
 }
@@ -219,7 +238,68 @@ func buildLeaseStatus(host string, entry mutationLease, now time.Time, ttl time.
 		LastHeartbeatAgeSeconds: int64(beatAge / time.Second),
 		TTLSeconds:              int64(ttl / time.Second),
 		Stale:                   beatAge >= ttl,
+		YieldRequested:          entry.yieldRequested,
 	}
+}
+
+// registerWaiterLocked records intentID as waiting on the lease key, keeping
+// the original first-wait time across repeated wait_for_lease calls so queue
+// position is preserved. Expired registrations (older than 2 lease TTLs —
+// the waiter gave up or its intent died without ReleaseIntent) are pruned.
+func (g *StatefulTargetGuard) registerWaiterLocked(key string, intentID int64, now time.Time) {
+	if intentID <= 0 {
+		return
+	}
+	ws := g.waiters[key]
+	if ws == nil {
+		ws = map[int64]time.Time{}
+		g.waiters[key] = ws
+	}
+	if _, ok := ws[intentID]; !ok {
+		ws[intentID] = now
+	}
+	g.pruneWaitersLocked(key, now)
+}
+
+func (g *StatefulTargetGuard) pruneWaitersLocked(key string, now time.Time) {
+	maxAge := 2 * g.effectiveTTL()
+	for id, since := range g.waiters[key] {
+		if nonNegDuration(now.Sub(since)) > maxAge {
+			delete(g.waiters[key], id)
+		}
+	}
+	if len(g.waiters[key]) == 0 {
+		delete(g.waiters, key)
+	}
+}
+
+// longestWaiterLocked returns the waiter with the oldest first-wait time on
+// key, excluding excludeID (typically the current holder checking whether any
+// *other* intent is waiting).
+func (g *StatefulTargetGuard) longestWaiterLocked(key string, excludeID int64, now time.Time) (int64, bool) {
+	g.pruneWaitersLocked(key, now)
+	var bestID int64
+	var bestSince time.Time
+	for id, since := range g.waiters[key] {
+		if id == excludeID {
+			continue
+		}
+		if bestID == 0 || since.Before(bestSince) {
+			bestID, bestSince = id, since
+		}
+	}
+	return bestID, bestID != 0
+}
+
+func (g *StatefulTargetGuard) waiterCountLocked(key string, excludeID int64, now time.Time) int {
+	g.pruneWaitersLocked(key, now)
+	n := 0
+	for id := range g.waiters[key] {
+		if id != excludeID {
+			n++
+		}
+	}
+	return n
 }
 
 // RecordBaseline records that a read-only baseline request succeeded for host
@@ -255,6 +335,13 @@ func (g *StatefulTargetGuard) AcquireMutationLease(taskID, host string, intentID
 
 // AcquireMutationLeaseStatus behaves like AcquireMutationLease and also returns
 // the full LeaseStatus for diagnostics and conflict reporting.
+//
+// Contention fairness: a failed acquisition registers the caller as a waiter
+// (queue position kept across calls). While any other intent is waiting, the
+// holder's lease stops being heartbeat-extended once it has been held
+// continuously for one full TTL (yield_requested); it then ages out on
+// lastBeat+TTL and the longest waiter gets a leaseHandoffGrace head start to
+// take it over. Without waiters, a lease extends indefinitely as before.
 func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, intentID int64) (bool, LeaseStatus) {
 	if g == nil || taskID == "" || strings.TrimSpace(host) == "" || intentID <= 0 {
 		return true, LeaseStatus{}
@@ -268,13 +355,52 @@ func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, in
 
 	if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 		if entry.intentID == intentID {
-			entry.lastBeat = now
-			g.leases[key] = entry
-			return true, buildLeaseStatus(chost, entry, now, ttl)
+			_, contended := g.longestWaiterLocked(key, intentID, now)
+			switch {
+			case contended && nonNegDuration(now.Sub(entry.acquiredAt)) >= ttl:
+				// Contended and the holder already had a full TTL: freeze the
+				// lease so it ages out. Still report acquired=true — the holder
+				// keeps working until staleness, never hard-blocked mid-write.
+				if !entry.yieldRequested {
+					slog.Warn("[stateful-guard] contended mutation lease past one TTL, stopping extension (yield requested)",
+						"task_id", taskID,
+						"host", chost,
+						"holder_intent_id", entry.intentID,
+						"held_age_s", int64(nonNegDuration(now.Sub(entry.acquiredAt))/time.Second),
+						"ttl_s", int64(ttl/time.Second),
+					)
+				}
+				entry.yieldRequested = true
+				g.leases[key] = entry
+				st := buildLeaseStatus(chost, entry, now, ttl)
+				st.WaiterCount = g.waiterCountLocked(key, intentID, now)
+				return true, st
+			default:
+				entry.lastBeat = now
+				entry.yieldRequested = false
+				g.leases[key] = entry
+				st := buildLeaseStatus(chost, entry, now, ttl)
+				st.WaiterCount = g.waiterCountLocked(key, intentID, now)
+				return true, st
+			}
 		}
 		beatAge := nonNegDuration(now.Sub(entry.lastBeat))
 		if beatAge < ttl {
-			return false, buildLeaseStatus(chost, entry, now, ttl)
+			g.registerWaiterLocked(key, intentID, now)
+			st := buildLeaseStatus(chost, entry, now, ttl)
+			st.WaiterCount = g.waiterCountLocked(key, entry.intentID, now)
+			return false, st
+		}
+		// Stale lease. Handoff preference: within leaseHandoffGrace of turning
+		// stale, only the longest-waiting waiter may take it, so the previous
+		// holder cannot immediately re-acquire in front of the queue.
+		if longestID, waiting := g.longestWaiterLocked(key, entry.intentID, now); waiting && longestID != intentID {
+			if nonNegDuration(now.Sub(entry.lastBeat.Add(ttl))) < leaseHandoffGrace {
+				g.registerWaiterLocked(key, intentID, now)
+				st := buildLeaseStatus(chost, entry, now, ttl)
+				st.WaiterCount = g.waiterCountLocked(key, entry.intentID, now)
+				return false, st
+			}
 		}
 		heldAge := nonNegDuration(now.Sub(entry.acquiredAt))
 		slog.Warn("[stateful-guard] taking over stale mutation lease",
@@ -285,6 +411,7 @@ func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, in
 			"held_age_s", int64(heldAge/time.Second),
 			"last_heartbeat_age_s", int64(beatAge/time.Second),
 			"ttl_s", int64(ttl/time.Second),
+			"yield_requested", entry.yieldRequested,
 		)
 	}
 
@@ -294,7 +421,15 @@ func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, in
 		lastBeat:   now,
 	}
 	g.leases[key] = entry
-	return true, buildLeaseStatus(chost, entry, now, ttl)
+	if ws, ok := g.waiters[key]; ok {
+		delete(ws, intentID)
+		if len(ws) == 0 {
+			delete(g.waiters, key)
+		}
+	}
+	st := buildLeaseStatus(chost, entry, now, ttl)
+	st.WaiterCount = g.waiterCountLocked(key, intentID, now)
+	return true, st
 }
 
 // WaitForMutationLease polls the internal guard (never the network) until the
@@ -345,6 +480,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 				LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
 				TTLSeconds:              st.TTLSeconds,
 				Stale:                   st.Stale,
+				YieldRequested:          st.YieldRequested,
 			}, ok
 		}
 		sts := g.LeaseStatuses(taskID, chost)
@@ -366,6 +502,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 			LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
 			TTLSeconds:              st.TTLSeconds,
 			Stale:                   st.Stale,
+			YieldRequested:          st.YieldRequested,
 		}, st.Stale
 	}
 
@@ -400,7 +537,9 @@ func (g *StatefulTargetGuard) clockNowSnapshot() time.Time {
 }
 
 // Heartbeat refreshes lastBeat on all active mutation leases currently held by
-// (taskID, intentID). Does nothing for hosts held by a different intent.
+// (taskID, intentID). Does nothing for hosts held by a different intent, and
+// does not extend leases marked yieldRequested — those must age out so a
+// waiting intent gets a turn.
 func (g *StatefulTargetGuard) Heartbeat(taskID string, intentID int64) {
 	if g == nil || taskID == "" || intentID <= 0 {
 		return
@@ -409,7 +548,7 @@ func (g *StatefulTargetGuard) Heartbeat(taskID string, intentID int64) {
 	g.mu.Lock()
 	now := g.clockNow()
 	for k, entry := range g.leases {
-		if strings.HasPrefix(k, prefix) && entry.intentID == intentID {
+		if strings.HasPrefix(k, prefix) && entry.intentID == intentID && !entry.yieldRequested {
 			entry.lastBeat = now
 			g.leases[k] = entry
 		}
@@ -451,7 +590,9 @@ func (g *StatefulTargetGuard) LeaseStatuses(taskID, hostFilter string) []LeaseSt
 		if filter != "" && host != filter {
 			continue
 		}
-		out = append(out, buildLeaseStatus(host, entry, now, ttl))
+		st := buildLeaseStatus(host, entry, now, ttl)
+		st.WaiterCount = g.waiterCountLocked(k, entry.intentID, now)
+		out = append(out, st)
 	}
 	g.mu.Unlock()
 	slices.SortFunc(out, func(a, b LeaseStatus) int {
@@ -460,7 +601,8 @@ func (g *StatefulTargetGuard) LeaseStatuses(taskID, hostFilter string) []LeaseSt
 	return out
 }
 
-// ReleaseIntent releases all mutation leases held by (taskID, intentID).
+// ReleaseIntent releases all mutation leases held by (taskID, intentID) and
+// drops any waiter registrations left by that intent.
 func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 	if g == nil || taskID == "" || intentID <= 0 {
 		return
@@ -470,6 +612,15 @@ func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 	for k, entry := range g.leases {
 		if strings.HasPrefix(k, prefix) && entry.intentID == intentID {
 			delete(g.leases, k)
+		}
+	}
+	for k, ws := range g.waiters {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		delete(ws, intentID)
+		if len(ws) == 0 {
+			delete(g.waiters, k)
 		}
 	}
 	g.mu.Unlock()
@@ -584,9 +735,10 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 	for _, h := range hosts {
 		if acquired, st := g.AcquireMutationLeaseStatus(actor.TaskID, h, actor.IntentID); !acquired {
 			return fmt.Errorf(
-				"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds); "+
-					"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
-				h, st.HolderIntentID, st.AgeSeconds, st.LastHeartbeatAgeSeconds, st.TTLSeconds,
+				"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds, yield_requested=%t, waiters=%d); "+
+					"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck. "+
+					"Fairness: once the holder has held the lease continuously for one ttl with waiters registered, the guard stops extending it and hands over to the longest waiter.",
+				h, st.HolderIntentID, st.AgeSeconds, st.LastHeartbeatAgeSeconds, st.TTLSeconds, st.YieldRequested, st.WaiterCount,
 			)
 		}
 	}

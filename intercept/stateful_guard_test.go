@@ -464,3 +464,120 @@ func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
 		t.Fatal("a mutating upload was recorded as the read-only baseline")
 	}
 }
+
+// Contention fairness: while another intent is registered as a waiter, a
+// holder that has held the lease continuously for one full TTL stops getting
+// heartbeat extensions (yield_requested) so the lease ages out and the
+// longest waiter takes it within the handoff grace.
+func TestMutationLeaseContentionFairness(t *testing.T) {
+	t.Setenv(StatefulLeaseTTLEnv, "100")
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	g := NewStatefulTargetGuard()
+	g.SetClock(func() time.Time { return now })
+
+	// Uncontended leases keep extending indefinitely (existing behavior).
+	if ok, _ := g.AcquireMutationLease("task-1", "api.lab.local", 1); !ok {
+		t.Fatal("setup acquire failed")
+	}
+	now = now.Add(500 * time.Second) // 5x TTL of continuous work
+	if ok, st := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 1); !ok || st.Stale || st.YieldRequested {
+		t.Fatalf("uncontended lease must extend indefinitely, got ok=%v st=%+v", ok, st)
+	}
+
+	// Intent 2 fails to acquire and is registered as a waiter.
+	if ok, _ := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 2); ok {
+		t.Fatal("fresh held lease must deny intent #2")
+	}
+
+	// Holder refreshes while contended and held past one TTL: still acquired
+	// (never hard-blocked mid-write) but yield_requested and heartbeat frozen.
+	now = now.Add(10 * time.Second)
+	ok, st := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 1)
+	if !ok || !st.YieldRequested || st.WaiterCount != 1 {
+		t.Fatalf("expected yield_requested with waiter_count=1, got ok=%v st=%+v", ok, st)
+	}
+	frozenBeat := st.LastHeartbeat
+	now = now.Add(10 * time.Second)
+	g.Heartbeat("task-1", 1)
+	sts := g.LeaseStatuses("task-1", "api.lab.local")
+	if len(sts) != 1 || !sts[0].LastHeartbeat.Equal(frozenBeat) || !sts[0].YieldRequested || sts[0].WaiterCount != 1 {
+		t.Fatalf("yielded lease heartbeat must stay frozen, got %+v", sts)
+	}
+
+	// Lease turns stale at frozen lastBeat+TTL; within the handoff grace a
+	// third intent cannot jump the queue.
+	now = now.Add(84 * time.Second) // beat age 104 >= 100 (stale); stale since 4s (< 5s grace)
+	if ok, _ := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 3); ok {
+		t.Fatal("handoff grace must deny queue-jumping by non-waiter #3")
+	}
+
+	// The longest waiter acquires; its waiter registration is consumed.
+	ok, st2 := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 2)
+	if !ok || st2.HolderIntentID != 2 || st2.Stale || st2.YieldRequested {
+		t.Fatalf("expected handoff to longest waiter #2, got ok=%v st=%+v", ok, st2)
+	}
+
+	// The fresh lease of #2 denies both the queue-jumper and the old holder;
+	// both are now registered waiters (queue order: #3 first, then #1).
+	now = now.Add(10 * time.Second)
+	if ok, st3 := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 3); ok || st3.HolderIntentID != 2 {
+		t.Fatalf("fresh lease of #2 must deny #3, got ok=%v st=%+v", ok, st3)
+	}
+	if ok, st4 := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 1); ok || st4.HolderIntentID != 2 || st4.WaiterCount != 2 {
+		t.Fatalf("old holder #1 must wait behind #2 (waiters #3 and #1), got ok=%v st=%+v", ok, st4)
+	}
+
+	// ReleaseIntent drops waiter registrations; with no waiters left the next
+	// acquire is a clean, non-yielded handoff.
+	g.ReleaseIntent("task-1", 3)
+	g.ReleaseIntent("task-1", 1)
+	g.ReleaseIntent("task-1", 2)
+	if ok, st5 := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 1); !ok || st5.HolderIntentID != 1 || st5.YieldRequested || st5.WaiterCount != 0 {
+		t.Fatalf("clean re-acquire after releases, got ok=%v st=%+v", ok, st5)
+	}
+}
+
+// Waiter queue position is preserved across repeated wait_for_lease calls
+// (re-registration keeps the original first-wait time) and expires after two
+// TTLs so dead intents cannot block the queue forever.
+func TestMutationLeaseWaiterQueuePreservedAndPruned(t *testing.T) {
+	t.Setenv(StatefulLeaseTTLEnv, "100")
+	now := time.Date(2026, 12, 6, 13, 0, 0, 0, time.UTC)
+	g := NewStatefulTargetGuard()
+	g.SetClock(func() time.Time { return now })
+
+	g.AcquireMutationLease("task-1", "api.lab.local", 1)
+
+	// #2 waits first, #3 waits 30s later.
+	now = now.Add(10 * time.Second)
+	g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 2)
+	now = now.Add(30 * time.Second)
+	g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 3)
+	// #2 re-registers (second wait_for_lease call): must keep its earlier slot.
+	now = now.Add(20 * time.Second)
+	g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 2)
+	// Holder heartbeats at t0+60 so staleness begins at lastBeat+TTL = t0+160.
+	g.Heartbeat("task-1", 1)
+
+	// Force the holder stale without contention yield.
+	g.SetTTL(100 * time.Second)
+	now = now.Add(103 * time.Second) // beat age 103 >= 100; stale since 3s (< 5s grace)
+	// Within the handoff grace only #2 (longest waiter) may take the lease.
+	if ok, _ := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 3); ok {
+		t.Fatal("#3 must not jump ahead of #2")
+	}
+	if ok, st := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 2); !ok || st.HolderIntentID != 2 {
+		t.Fatalf("expected #2 to win the handoff, got ok=%v st=%+v", ok, st)
+	}
+
+	// Dead-waiter pruning: a registration older than 2 TTLs is dropped, so it
+	// no longer counts for contention or queue order.
+	g.ReleaseIntent("task-1", 2)
+	g.AcquireMutationLease("task-1", "api.lab.local", 1)
+	g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 9) // waiter at t
+	now = now.Add(250 * time.Second)                           // > 2*TTL later
+	ok, st := g.AcquireMutationLeaseStatus("task-1", "api.lab.local", 1)
+	if !ok || st.YieldRequested || st.WaiterCount != 0 {
+		t.Fatalf("expired waiter #9 must be pruned and not force a yield, got ok=%v st=%+v", ok, st)
+	}
+}
