@@ -626,6 +626,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
 	s.reseedWorkerPrompt()            // worker prompt: adds the evidence bar for negative conclusions (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
+	s.reseedReporterPrompt()          // reporter prompt: BLUF-first report structure + PoC artifact/screenshot referencing (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
@@ -915,6 +916,37 @@ func (s *Server) reseedWorkerPrompt() {
 		return
 	}
 	log.Printf("[prompts] worker prompt: appended a new default version (context-lookup section narrowed to list_assets/list_findings, dropping list_facts/node_detail/asset_neighbors, one-time)")
+}
+
+// reseedReporterPrompt refreshes the report-writer prompt to [the current code default] — the default body moved to a
+// BLUF-first report structure (title line, summary, quick-facts table, evidence up front, copy-ready command blocks,
+// PoC-file path + download-link + inline content rules). SeedPromptIfEmpty is first-insert-only, so versions already in
+// old DBs never got it. Version management [appends a new version] and switches to it (ResetPromptToDefault); old
+// versions stay in history, and users who customized can recover from the version record. settings flag guard → done
+// only once. Fresh DBs need nothing. Structurally identical to reseedGoalsPrompt.
+func (s *Server) reseedReporterPrompt() {
+	const flag = "reporter_prompt_bluf_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
+	a, err := s.m.pg.GetAgentByKey("reporter")
+	if err != nil || a == nil {
+		return // DB without the reporter agent yet: seedReporterAgent seeds the latest default directly
+	}
+	tmpl := agent.ReporterDefaultPrompt
+	if tmpl == "" {
+		return
+	}
+	// Fresh seed: the current version already equals the code default → no duplicate version needed.
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] failed to refresh reporter prompt to the new default: %v", err)
+		return
+	}
+	log.Printf("[prompts] reporter prompt: appended a new default version (BLUF-first report structure + PoC artifact referencing, one-time)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.

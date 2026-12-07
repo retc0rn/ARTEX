@@ -366,7 +366,7 @@ func artifactSpec(dir string) string {
 	if SandboxRequired() {
 		containerNote = "; the absolute path above is the container path for shell commands only"
 	}
-	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this task's work directory " + dir + "** (it is your current working directory — use relative paths for shell commands and file tools" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
+	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this task's work directory " + dir + "** (it is your current working directory — use relative paths for shell commands and file tools" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**. When a proof-of-concept needs a standalone file (exploit script, HTML page, payload file) or a screenshot, save it under `poc/` in the work directory and record its work-dir-relative path (e.g. poc/exploit.py) in the finding's evidence (report_finding) so the report writer can reference and link it."
 }
 
 // workerArtifactSpec is the worker's section [C]: its per-intent run dir is
@@ -374,7 +374,7 @@ func artifactSpec(dir string) string {
 // — no manual mkdir, no cross-worker name collisions.
 func workerArtifactSpec(runDir string) string {
 	dir := promptWorkDir(runDir)
-	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed) — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
+	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed) — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**. When a proof-of-concept needs a standalone file (exploit script, HTML page, payload file) or a screenshot, save it under `poc/` in this work directory and record its work-dir-relative path (e.g. poc/exploit.py) in the finding's evidence (report_finding) so the report writer can reference and link it."
 }
 
 // mainRunDirName is the run directory of a task's main agent and planner.
