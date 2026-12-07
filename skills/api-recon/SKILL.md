@@ -246,6 +246,26 @@ Candidate fields come from the static/binding layers; **required/optional/condit
 
 ---
 
+### Phase 1c — Server-rendered page fingerprinting (mandatory on SPA hosts)
+
+Never assume every route on an SPA host is client-rendered. Profile, payment-confirmation, error, export, and email-preview pages are often server-side templates (Pug, EJS, Thymeleaf, Jinja2) — they carry SSTI risk that JS bundle analysis will never see, and their input fields (username, display name) are prime injection points.
+
+For every path in `routes.txt` plus common account/profile/error paths:
+
+```bash
+curl -s -D- -o page.html <BASE>/<path>
+```
+
+Server-rendered signals:
+
+- full HTML skeleton with no SPA mount point (no `<app-root>`, `#root`, `ng-version`, `data-reactroot`)
+- template-engine error pages or stack frames when probed with a malformed path
+- body content that changes when stored user data changes and the page is re-fetched server-side
+
+Record each server-rendered path in `api_static.txt` tagged `render=server` so injection testing (api-security §5c) sweeps it. A "pure SPA" conclusion without this check is a coverage gap.
+
+---
+
 ## Phase 2 — The three auth gates
 
 grep in `OUTDIR/js/` (with `head`) and write the findings into `config.json` (recipes in reference):

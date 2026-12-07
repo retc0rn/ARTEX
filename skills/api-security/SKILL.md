@@ -74,11 +74,51 @@ BFLA, function level:
 ### Phase 5: REST input validation
 
 - [ ] HTTP method swap on every endpoint.
-- [ ] Content-Type tampering: JSON to XML to multipart (XXE where XML is accepted).
-- [ ] NoSQL operator injection: `{"username": {"$gt": ""}}`.
 - [ ] SSRF through URL-taking parameters (webhooks, avatar imports, fetchers).
 - [ ] HTTP parameter pollution: `?role=user&role=admin`.
 - [ ] mass assignment: `is_admin: true` added to request bodies.
+
+#### 5a: injection-position matrix (applies to every injection class)
+
+Path segments, query params, header values, and each body field are separate injection points with separate server-side handling — a payload rejected in one position may execute in another. Sweep all positions before recording a negative. When a payload shape is rejected (`Unrecognized operator`, 400, silent ignore), rotate through the fallback table before moving on:
+
+| Rejected | Try next |
+|---|---|
+| NoSQL operator rejected in an update body (`PATCH`/`PUT`) | same operator on the read counterpart (`GET` list/detail); JS function injection in path segments, e.g. `/rest/products/sleep(2000)/reviews`, timed against a baseline |
+| XML entity ignored in a JSON body | resend as `application/xml` and `text/xml`; multipart upload with `.xml` filename; XML nested inside a ZIP |
+| template expression returned verbatim in the API response | the value may evaluate where it is rendered (server page, email, PDF, export) — plant it, then fetch every rendering context of that field |
+| payload works but nothing visible changes | re-read the success oracle / state endpoint after the attempt — exploits can land without response-body evidence |
+
+#### 5b: NoSQL injection
+
+- [ ] operator injection in every JSON body field: `{"$gt":""}`, `{"$ne":null}`, `{"$regex":".*"}`, `{"$exists":true}`.
+- [ ] read/write split: operators rejected on update paths may be accepted on query/find paths — test both directions of the same resource.
+- [ ] path-segment injection: `/resource/<payload>/sub` with `sleep(N)` or quote-break expressions; confirm with a timing baseline, never at volume (see Boundaries).
+- [ ] `$where` data-return probes on order/search/list endpoints, both as JSON value and concatenated into string literals.
+- [ ] a confirmed operator-injection channel is not fully explored until read, write, and timing variants have each been tried.
+
+#### 5c: SSTI (server-side template injection)
+
+Detection matrix — plant one expression per engine on every stored or reflected string field (username / display-name / profile fields first, then comments, reviews, feedback, order metadata):
+
+| Payload | Renders as | Engine |
+|---|---|---|
+| `{{7*7}}` | `49` | Jinja2, Twig (Angular also evaluates this client-side — not SSTI) |
+| `#{7*7}` | `49` | Pug/Jade |
+| `<%=7*7%>` | `49` | EJS, ERB |
+| `${7*7}` | `49` | FreeMarker, Velocity, Spring EL |
+| `*{7*7}` | `49` | Thymeleaf |
+
+- [ ] a verbatim API response does NOT rule SSTI out: evaluation happens where the value is rendered. Plant, then fetch every rendering context (profile pages, emails, exports, error pages).
+- [ ] fingerprint server-rendered pages before concluding the host is a pure SPA (api-recon Phase 1c).
+- [ ] on confirmation, escalate per engine (Pug: `#{global.process.mainModule.require('child_process').exec(...)}`; Jinja2: `{{ self.__init__.__globals__ }}` traversal) only within the written impact budget.
+
+#### 5d: XXE and content-type tampering
+
+- [ ] Content-Type tampering: JSON to XML to multipart on every body-accepting endpoint.
+- [ ] where XML parses: plain entity, file entity (`file:///etc/passwd`, `file:///c:/windows/system.ini`), parameter entities, XInclude, error-based exfil.
+- [ ] upload variants: `.xml` filename, XML inside ZIP, case/MIME confusion (`xxe.xml.pdf`, `Application/XML`).
+- [ ] container awareness first: apps that detect container runtimes may stub out XML parsing entirely (hard 410/501 "deprecated" responses despite XXE functionality existing in source). Probe with malformed non-entity XML; if the parser never runs by design, record an environment-blocked fact (`source=target_response`) and stop re-tasking the class.
 
 ### Phase 6: business logic and differential testing
 
@@ -129,4 +169,6 @@ The upstream playbook also names Vespasian, Entropy, Escape DAST, FireTail, and 
 
 - [ ] every executed phase produced artifacts (requests, responses, diffs) in the work dir.
 - [ ] each access-control finding was confirmed with a second session or role.
+- [ ] injection negatives name the positions swept (path / query / body field) and the fallbacks tried.
+- [ ] stored payloads were checked in their rendering context, not just the API response.
 - [ ] nothing in the report relies on a tool or output you did not actually run.
