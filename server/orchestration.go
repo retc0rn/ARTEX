@@ -925,7 +925,7 @@ func (s *Server) reseedWorkerPrompt() {
 // versions stay in history, and users who customized can recover from the version record. settings flag guard → done
 // only once. Fresh DBs need nothing. Structurally identical to reseedGoalsPrompt.
 func (s *Server) reseedReporterPrompt() {
-	const flag = "reporter_prompt_bluf_v1"
+	const flag = "reporter_prompt_bluf_v2"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import { CopyButton } from "@/components/copy-button";
+import { EvidenceView } from "@/components/evidence-view";
 import { Markdown } from "@/components/markdown";
 import { StatusBadge } from "@/components/status-badge";
 import {
@@ -511,9 +512,7 @@ export function FindingsTable({
                           </span>
                         )}
                       </div>
-                      <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap">
-                        {f.evidence}
-                      </pre>
+                      <EvidenceView evidence={f.evidence} />
 
                       {/* Detailed report (Markdown): lazily loaded by finding_id on expand, viewable without entering the detail page. */}
                       {f.finding_id && (

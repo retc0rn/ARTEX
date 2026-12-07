@@ -8,6 +8,7 @@ import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon } from "
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
+import { EvidenceView } from "@/components/evidence-view";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
@@ -130,9 +131,7 @@ function Row({
       {open && (
         <div className="bg-muted/30 px-4 pb-4 pl-11">
           <div className="mb-1 text-xs font-medium text-muted-foreground">{t("Evidence / PoC")}</div>
-          <pre className="overflow-auto rounded-md border bg-background p-3 font-mono text-xs whitespace-pre-wrap">
-            {f.evidence}
-          </pre>
+          <EvidenceView evidence={f.evidence} />
         </div>
       )}
     </div>
