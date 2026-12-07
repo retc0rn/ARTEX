@@ -101,3 +101,20 @@ Yes — but the split matters:
 | Intent budget sizing / budget-aware planner | Platform mechanics | SSTi intent 314 died at task timeout 8 min after dispatch |
 
 The detection capability is mostly there (the sinks were found, the primitives proven, the harness written). The dominant failure modes were **mechanical**: lease contention, per-intent budgets, late discovery of a surface class that a playbook would have put in the first sweep.
+
+---
+
+## Part 3 — Implementation status (2026-12-06, commits on main)
+
+| Item | Type | Status |
+|---|---|---|
+| Injection-position matrix + NoSQL/SSTI/XXE playbook content | Skill (`api-security` Phase 5a–5d) | Done (`9d0f4c78`) |
+| Server-rendered page fingerprinting on SPA hosts | Skill (`api-recon` Phase 1c) | Done (`9d0f4c78`) |
+| Mutation-lease contention fairness (yield + queued handoff, `yield_requested`/`waiter_count` surfaced) | Platform (`intercept/stateful_guard.go`) | Done (`78753364`), tests pass |
+| Oracle re-check + environment-blocked guidance | Worker prompt | Done (`984865de`), live as worker prompt v3 |
+| Oracle-only tasking rule (catalog corroborates, never originates) | Planner prompt | Done (`9323c8b2`), live as planner prompt v2 |
+| Browser for XSS/UI classes | playwright-mcp as operator-managed HTTP MCP on 127.0.0.1:8930 | Live; 25 tools cached; setup in `smoke-test.md` §6b |
+| Browser mutation-lease bypass (click/fill/type carry no URL) | Platform gap | Documented in §6b; needs per-session current-URL tracking in a wrapper — follow-up |
+| Clean-room mode (per-task toggle + suggested block rules for self-report endpoints) | Platform feature | Design only: prompt policy above is the primary control; URL-rule enforcement at tool dispatch is a leaky guardrail (URL extraction from scripts is best-effort). Follow-up |
+| Intent budget sizing (plant-verify floor; budget-aware dispatch) | Platform (`server/engine*.go`) | Follow-up — task 13 dispatched SSTi intent 314 eight minutes before the 3h deadline |
+| Skill script distribution to SSH remotes (`skill reference script absent in this Kali runtime`, fact 162) | Platform (exec profile sync) | Follow-up |

@@ -256,6 +256,39 @@ Config (system settings → MCP servers, or config file):
       `ingest_scan_output`) then ingests as in §3.
       **Run:** NOT TESTED — needs a reachable scanner (operator input).
 
+## 6b. Browser MCP (playwright-mcp over HTTP) — live since 2026-12-06
+
+Under `ARTEX_SANDBOX=required` the seeded stdio `browser` MCP row is refused
+by design (the panel never spawns agent-controlled processes). The working
+path mirrors the scanner adapters — run playwright-mcp as an operator-managed
+HTTP service and register it with `transport: http`:
+
+```bash
+cd <workspace>/playwright-mcp
+npm install @playwright/mcp
+# --browser msedge uses the system Edge (no browser download);
+# --browser chrome-for-testing needs: npx @playwright/mcp install-browser chrome-for-testing
+npx @playwright/mcp --port 8930 --host 127.0.0.1 --headless --browser msedge --isolated
+```
+
+Panel: system settings → MCP servers → edit the seeded `browser` row →
+`transport: http`, `url: http://127.0.0.1:8930/mcp`, enabled → Refresh.
+Verified live: 25 tools cached (`mcp__browser__browser_navigate`,
+`browser_snapshot`, `browser_evaluate`, `browser_fill_form`, …), headless
+Edge loaded `http://192.168.0.20:80` and evaluated `document.title` =
+"OWASP Juice Shop". Empty `agent_visibility` table = all enabled MCPs are
+visible to every agent by default.
+
+**Known gap (lease bypass)**: `browser_click` / `browser_fill_form` /
+`browser_type` etc. carry no URL in their input, so ClassifyHTTPAction cannot
+attribute them to a host and they bypass the per-host mutation lease.
+`browser_navigate` (has a URL) classifies as read-only and only records a
+baseline. Until per-session current-URL tracking exists, treat the browser as
+a verification/oracle tool (navigate, snapshot, evaluate, screenshot) and keep
+state-changing writes on lease-gated HTTP primitives. Workers should acquire
+the host lease before browser-driven state changes even though nothing
+enforces it yet.
+
 ---
 
 ## Bugs fixed during the 2026-12-05 run
