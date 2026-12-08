@@ -210,22 +210,24 @@ func legacyTaskWorkspaceAlias(dataDir, taskDir, rel string) (string, bool) {
 }
 
 func (s *Server) wsResolveDownload(rel string) (confinedPath, bool) {
-	if cp, ok := s.wsResolveConfined(rel); ok {
-		return cp, true
+	original, originalOK := s.wsResolveConfined(rel)
+	if originalOK && original.exists {
+		return original, true
 	}
 	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
-	if len(parts) < 3 || parts[0] != "tasks" {
-		return confinedPath{}, false
+	if len(parts) >= 3 && parts[0] == "tasks" {
+		taskID, err := strconv.ParseInt(parts[1], 10, 64)
+		if err == nil {
+			alias, ok := legacyTaskWorkspaceAlias(s.m.dir, taskDataDir(s.m.pg, s.m.dir, taskID), rel)
+			if ok {
+				if cp, resolved := s.wsResolveConfined(alias); resolved && cp.exists {
+					return cp, true
+				}
+			}
+		}
 	}
-	taskID, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil {
-		return confinedPath{}, false
-	}
-	alias, ok := legacyTaskWorkspaceAlias(s.m.dir, taskDataDir(s.m.pg, s.m.dir, taskID), rel)
-	if !ok {
-		return confinedPath{}, false
-	}
-	return s.wsResolveConfined(alias)
+	// Preserve the ordinary missing-file 404 when no project alias exists.
+	return original, originalOK
 }
 
 // workspaceDeniedPrefixes are platform-internal subtrees under the data dir
