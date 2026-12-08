@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -183,6 +184,48 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 		return confinedPath{}, false
 	}
 	return cp, true
+}
+
+// legacyTaskWorkspaceAlias maps tasks/<id>/<artifact> onto the task's current
+// project-nested workspace. Reports written before WS4 (or by agents that only
+// know the legacy convention) keep working after the task is assigned to a
+// project. The returned path still goes through wsResolveConfined before use.
+func legacyTaskWorkspaceAlias(dataDir, taskDir, rel string) (string, bool) {
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
+	if len(parts) < 3 || parts[0] != "tasks" {
+		return "", false
+	}
+	if _, err := strconv.ParseInt(parts[1], 10, 64); err != nil {
+		return "", false
+	}
+	legacy := filepath.Join(dataDir, "tasks", parts[1])
+	if filepath.Clean(taskDir) == filepath.Clean(legacy) {
+		return "", false
+	}
+	projectRel, err := filepath.Rel(dataDir, taskDir)
+	if err != nil || projectRel == ".." || strings.HasPrefix(projectRel, ".."+string(filepath.Separator)) || filepath.IsAbs(projectRel) {
+		return "", false
+	}
+	return filepath.Join(projectRel, filepath.FromSlash(strings.Join(parts[2:], "/"))), true
+}
+
+func (s *Server) wsResolveDownload(rel string) (confinedPath, bool) {
+	if cp, ok := s.wsResolveConfined(rel); ok {
+		return cp, true
+	}
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
+	if len(parts) < 3 || parts[0] != "tasks" {
+		return confinedPath{}, false
+	}
+	taskID, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return confinedPath{}, false
+	}
+	alias, ok := legacyTaskWorkspaceAlias(s.m.dir, taskDataDir(s.m.pg, s.m.dir, taskID), rel)
+	if !ok {
+		return confinedPath{}, false
+	}
+	return s.wsResolveConfined(alias)
 }
 
 // workspaceDeniedPrefixes are platform-internal subtrees under the data dir
@@ -569,7 +612,7 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/workspace/download?path=<rel> — stream a file as an attachment.
 func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
-	cp, ok := s.wsResolveConfined(r.URL.Query().Get("path"))
+	cp, ok := s.wsResolveDownload(r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "invalid path")
 		return
