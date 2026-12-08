@@ -1447,6 +1447,13 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	e.registerWork(intent.ID, workCancel)
 	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, workCancel)
+	// The claim must stay alive until the intent's terminal state is persisted.
+	// Stopping the heartbeat when the model run ends left a gap: the reviewer gate
+	// (an LLM call, often >90s = IntentClaimTTL) runs before the settle write, the
+	// sweep reclaimed the intent mid-review, the terminal write was fenced off as
+	// "intent claim lost", and the whole intent re-ran from scratch. Deferring the
+	// stop keeps the claim renewed through review and every settle branch below.
+	defer stopHeartbeat()
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID
@@ -1530,7 +1537,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		e.EndLLMCall(t.ID)
 	}
-	stopHeartbeat() // no longer busy: the state writes below follow within the just-renewed claim
+	// stopHeartbeat is deferred (see above): the claim stays renewed through the
+	// reviewer gate and the settle writes below.
 	if meter != nil {
 		meter.Finish() // feeds the per-worker cost estimate
 	}
