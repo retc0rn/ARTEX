@@ -294,10 +294,20 @@ func TestUpdateFindingReportScopedToOwningTask(t *testing.T) {
 func TestFindingReportConciseRevisionThreshold(t *testing.T) {
 	s, f, _ := verificationFixture(t, "proof")
 	ctx := findingTaskContext(t, s, f.NodeID)
+	if _, err := s.m.pg.Exec(`UPDATE findings SET name=vulnclass WHERE id=$1`, f.FindingID); err != nil {
+		t.Fatal(err)
+	}
 
 	msg, isErr := reportCall(t, s, ctx, f.NodeID, "# Concise report\n\nEvidence and reproduction.", "")
 	if isErr || strings.Contains(msg, "REVISION REQUIRED") {
 		t.Fatalf("short report unexpectedly flagged: err=%v %q", isErr, msg)
+	}
+	var name string
+	if err := s.m.pg.QueryRow(`SELECT name FROM findings WHERE id=$1`, f.FindingID).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Concise report" {
+		t.Fatalf("generic class title not replaced: %q", name)
 	}
 
 	longReport := "# Verbose report\n\n" + strings.Repeat("Repeated operational narration.\n", 200)

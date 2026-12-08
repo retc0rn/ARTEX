@@ -20,3 +20,19 @@ func TestFindingReportTitle(t *testing.T) {
 		t.Fatalf("long title was not bounded to 160 runes: %d", len([]rune(got)))
 	}
 }
+
+func TestFindingTitleNeedsBackfill(t *testing.T) {
+	for _, tc := range []struct {
+		name, class string
+		want        bool
+	}{
+		{"", "broken_authentication", true},
+		{"broken_authentication", "broken_authentication", true},
+		{"Broken_Authentication", "broken_authentication", true},
+		{"Account takeover through security questions", "broken_authentication", false},
+	} {
+		if got := findingTitleNeedsBackfill(tc.name, tc.class); got != tc.want {
+			t.Errorf("findingTitleNeedsBackfill(%q, %q) = %v, want %v", tc.name, tc.class, got, tc.want)
+		}
+	}
+}

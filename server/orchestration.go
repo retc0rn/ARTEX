@@ -508,6 +508,11 @@ func findingReportTitle(report string) string {
 	return ""
 }
 
+func findingTitleNeedsBackfill(name, vulnClass string) bool {
+	name = strings.TrimSpace(name)
+	return name == "" || strings.EqualFold(name, strings.TrimSpace(vulnClass))
+}
+
 // toolUpdateFindingReport writes/overwrites a finding's detailed Markdown report.
 // finding_id is the id report_finding returned ("finding recorded: <id>", the
 // finding node id). The write is keyed by node_id, so ownership comes from the
@@ -592,9 +597,10 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 					msg += "\nlist summary updated"
 				}
 			}
-			// Older workers could omit the optional name. Backfill it from the
-			// reporter's evidence-informed H1 rather than leaving a blank list row.
-			if strings.TrimSpace(finding.Name) == "" {
+			// Older workers could omit the optional name or send only the raw class
+			// (for example "broken_authentication"). Replace those placeholders with
+			// the reporter's evidence-informed H1; preserve meaningful custom names.
+			if findingTitleNeedsBackfill(finding.Name, finding.VulnClass) {
 				if title := findingReportTitle(a.Report); title != "" {
 					if _, err := s.m.pg.SetFindingName(findingID, title); err != nil {
 						msg += "\nwarning: title write-back failed: " + err.Error()
