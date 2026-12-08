@@ -17,6 +17,7 @@ type TaskClock struct {
 
 type taskClockKey struct{}
 type seedBudgetCapKey struct{}
+type redoBudgetCapKey struct{}
 type seedWriteNotifyKey struct{}
 
 // WithTaskClock attaches a TaskClock to ctx for the run.
@@ -47,6 +48,37 @@ func seedBudgetCapFrom(ctx context.Context) time.Duration {
 		return d
 	}
 	return 0
+}
+
+// WithRedoBudgetCap attaches a wall-clock cap for a reviewer-requested redo.
+// Redos carry focused guidance and should not each consume a full worker run.
+func WithRedoBudgetCap(ctx context.Context, capDur time.Duration) context.Context {
+	if capDur <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, redoBudgetCapKey{}, capDur)
+}
+
+func redoBudgetCapFrom(ctx context.Context) time.Duration {
+	if d, ok := ctx.Value(redoBudgetCapKey{}).(time.Duration); ok {
+		return d
+	}
+	return 0
+}
+
+// RedoIntentBudget halves the normal worker budget, with a five-minute floor
+// where possible. Very short worker budgets are left unchanged rather than
+// accidentally increased; an unbounded worker remains unbounded.
+func RedoIntentBudget(workerRunTimeout time.Duration) time.Duration {
+	if workerRunTimeout <= 0 {
+		return 0
+	}
+	capDur := workerRunTimeout / 2
+	floor := min(5*time.Minute, workerRunTimeout)
+	if capDur < floor {
+		capDur = floor
+	}
+	return max(capDur, time.Second)
 }
 
 // WithSeedWriteNotify attaches a callback invoked once when the seed worker

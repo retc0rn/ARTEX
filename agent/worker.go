@@ -712,6 +712,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if seedCap := seedBudgetCapFrom(ctx); seedCap > 0 && (effBudget <= 0 || seedCap < effBudget) {
 		effBudget = seedCap
 	}
+	// Reviewer redos have a narrowed, guidance-led scope. Do not let each retry
+	// consume another full worker budget; the task deadline remains the final clamp.
+	if redoCap := redoBudgetCapFrom(ctx); redoCap > 0 && (effBudget <= 0 || redoCap < effBudget) {
+		effBudget = redoCap
+	}
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, effBudget)
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {

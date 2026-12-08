@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -1494,6 +1495,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		})
 		if capDur := agent.SeedIntentBudget(t.TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
 			workCtx = agent.WithSeedBudgetCap(workCtx, capDur)
+		}
+	}
+	var reviewState struct {
+		Redos int `json:"review_redos"`
+	}
+	if err := json.Unmarshal(intent.Payload, &reviewState); err == nil && reviewState.Redos > 0 {
+		if capDur := agent.RedoIntentBudget(worker.RunTimeout()); capDur > 0 {
+			workCtx = agent.WithRedoBudgetCap(workCtx, capDur)
+			log.Printf("[reviewer] task %s intent #%d: redo %d budget capped at %s", t.ID, intent.ID, reviewState.Redos, capDur)
 		}
 	}
 	// nudges deliberately sits outside the model_error rerun loop: the idle-turn rerun

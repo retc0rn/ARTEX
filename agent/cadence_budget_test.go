@@ -106,3 +106,29 @@ func TestSeedIntentBudgetAndFirstWriteNotify(t *testing.T) {
 		t.Fatalf("expected report_finding to wake planner immediately (woken=%d)", woken.Load())
 	}
 }
+
+func TestRedoIntentBudgetAndContextCap(t *testing.T) {
+	cases := []struct {
+		runTimeout time.Duration
+		want       time.Duration
+	}{
+		{runTimeout: 0, want: 0},
+		{runTimeout: 30 * time.Minute, want: 15 * time.Minute},
+		{runTimeout: 8 * time.Minute, want: 5 * time.Minute},
+		{runTimeout: 2 * time.Minute, want: 2 * time.Minute},
+		{runTimeout: 1500 * time.Millisecond, want: 1500 * time.Millisecond},
+	}
+	for _, tc := range cases {
+		if got := RedoIntentBudget(tc.runTimeout); got != tc.want {
+			t.Errorf("RedoIntentBudget(%v) = %v, want %v", tc.runTimeout, got, tc.want)
+		}
+	}
+
+	ctx := WithRedoBudgetCap(t.Context(), 15*time.Minute)
+	if got := redoBudgetCapFrom(ctx); got != 15*time.Minute {
+		t.Fatalf("redoBudgetCapFrom = %v, want 15m", got)
+	}
+	if got := redoBudgetCapFrom(WithRedoBudgetCap(t.Context(), 0)); got != 0 {
+		t.Fatalf("non-positive redo cap should be ignored, got %v", got)
+	}
+}
