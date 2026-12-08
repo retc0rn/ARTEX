@@ -24,12 +24,31 @@ func TestPromptSeedsCarryFindingQualityGates(t *testing.T) {
 		}
 	}
 	for _, marker := range []string{
-		"## Measured impact",
+		"measured impact",
 		"denominator",
 		"claim, not a measurement",
 	} {
 		if !strings.Contains(ReporterDefaultPrompt, marker) {
 			t.Errorf("reporter prompt missing measured-impact marker %q", marker)
+		}
+	}
+}
+
+func TestReporterPromptUsesCompactNonRepetitiveStructure(t *testing.T) {
+	for _, marker := range []string{
+		"Target 25–50 lines and ≤3000 chars",
+		"## Key facts",
+		"## Root cause and remediation",
+		"at most 4 numbered steps",
+		"Do not create separate PoC, Measured impact, Affected scope, Impact, or Verification sections",
+	} {
+		if !strings.Contains(ReporterDefaultPrompt, marker) {
+			t.Errorf("reporter prompt missing compact-report marker %q", marker)
+		}
+	}
+	for _, heading := range []string{"`## Quick facts`", "`## PoC`", "`## Measured impact`", "`## Affected scope`", "`## Root cause analysis`", "`## Remediation`", "`## Verification`"} {
+		if strings.Contains(ReporterDefaultPrompt, heading) {
+			t.Errorf("reporter prompt retains redundant mandatory heading %s", heading)
 		}
 	}
 }

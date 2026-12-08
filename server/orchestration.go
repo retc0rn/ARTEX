@@ -516,7 +516,7 @@ func findingReportTitle(report string) string {
 // caller task fails closed.
 func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 	return wrTool("update_finding_report",
-		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations. Keep it concise (target ≤4500 chars; over 6000 is flagged for shortening). Also pass summary — one plain-English sentence for the findings list — once you have read the full evidence.",
+		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). Lead with a plain-English summary, then decisive evidence, copy-ready reproduction/PoC, and concise root cause + remediation. Do not repeat facts across extra sections. Target ≤3000 chars; over 4000 requires a shortening pass without dropping decisive evidence. Also pass summary — one plain-English sentence for the findings list — once you have read the full evidence.",
 		objSchema(map[string]any{
 			"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
 			"report":           strParam("full report text, Markdown format"),
@@ -606,8 +606,8 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			// Concise-report soft enforcement: the reporter is an agent loop, so an
 			// over-length notice triggers a shorten-and-resave round. The report stays
 			// saved — this never discards evidence or content.
-			if len(a.Report) > 6000 {
-				msg += fmt.Sprintf("\nREVISION REQUIRED: the report is %d chars — target ≤4500 and never exceed 6000. Preserve the evidence, remove repetition and operational narration, then call update_finding_report again with the same evidence_version you read.", len(a.Report))
+			if len(a.Report) > 4000 {
+				msg += fmt.Sprintf("\nREVISION REQUIRED: the report is %d chars — target ≤3000. Preserve decisive evidence, commands and artifact links, but remove repeated impact/scope/verification prose and operational narration. Merge or omit redundant sections, then call update_finding_report again with the same evidence_version you read. Necessary full PoC code may remain; shorten the surrounding prose.", len(a.Report))
 			}
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
@@ -971,14 +971,12 @@ func (s *Server) reseedWorkerPrompt() {
 	log.Printf("[prompts] worker prompt: appended a new default version (context-lookup section narrowed to list_assets/list_findings, dropping list_facts/node_detail/asset_neighbors, one-time)")
 }
 
-// reseedReporterPrompt refreshes the report-writer prompt to [the current code default] — the default body moved to a
-// BLUF-first report structure (title line, summary, quick-facts table, evidence up front, copy-ready command blocks,
-// PoC-file path + download-link + inline content rules). SeedPromptIfEmpty is first-insert-only, so versions already in
-// old DBs never got it. Version management [appends a new version] and switches to it (ResetPromptToDefault); old
-// versions stay in history, and users who customized can recover from the version record. settings flag guard → done
-// only once. Fresh DBs need nothing. Structurally identical to reseedGoalsPrompt.
+// reseedReporterPrompt refreshes the report-writer prompt to the current code
+// default. Version management appends a new version and switches to it; old
+// versions stay in history so customized copies remain recoverable. The settings
+// flag makes each contract revision a one-time migration on existing databases.
 func (s *Server) reseedReporterPrompt() {
-	const flag = "reporter_prompt_concise_v1"
+	const flag = "reporter_prompt_concise_v2"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -999,7 +997,7 @@ func (s *Server) reseedReporterPrompt() {
 		log.Printf("[prompts] failed to refresh reporter prompt to the new default: %v", err)
 		return
 	}
-	log.Printf("[prompts] reporter prompt: appended a new default version (BLUF-first report structure + PoC artifact referencing, one-time)")
+	log.Printf("[prompts] reporter prompt: appended compact non-repetitive report contract (one-time)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.

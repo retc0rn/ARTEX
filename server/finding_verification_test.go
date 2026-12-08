@@ -290,3 +290,23 @@ func TestUpdateFindingReportScopedToOwningTask(t *testing.T) {
 		t.Fatalf("triggered foreign update not refused: err=%v %q", isErr, msg)
 	}
 }
+
+func TestFindingReportConciseRevisionThreshold(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	ctx := findingTaskContext(t, s, f.NodeID)
+
+	msg, isErr := reportCall(t, s, ctx, f.NodeID, "# Concise report\n\nEvidence and reproduction.", "")
+	if isErr || strings.Contains(msg, "REVISION REQUIRED") {
+		t.Fatalf("short report unexpectedly flagged: err=%v %q", isErr, msg)
+	}
+
+	longReport := "# Verbose report\n\n" + strings.Repeat("Repeated operational narration.\n", 200)
+	msg, isErr = reportCall(t, s, ctx, f.NodeID, longReport, "")
+	if isErr || !strings.Contains(msg, "REVISION REQUIRED") || !strings.Contains(msg, "target ≤3000") {
+		t.Fatalf("long report not sent for concise revision: err=%v %q", isErr, msg)
+	}
+	_, _, _, stored := storedVerification(t, s, f.FindingID)
+	if stored != longReport {
+		t.Fatal("revision notice discarded or altered the saved report")
+	}
+}

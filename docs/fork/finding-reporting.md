@@ -113,3 +113,20 @@ Observed on task #14: PoC download links were used in every report (1–5 per
 report) and workers recorded `poc/` artifact paths in evidence, but no
 screenshots were embedded — expected for this run's API-level findings; the
 screenshot path will be exercised by UI-visible findings (e.g. stored XSS).
+
+
+## Compact-report refinement (2026-12-07, task #16 audit)
+
+Task #16 showed that the earlier 45–80 line contract still produced repetitive
+reports: impact, scope, root cause, and verification repeated the summary and
+evidence. Reporter prompt v6 replaces those mandatory sections with five compact
+blocks: Summary, Key facts, Evidence, Reproduction, and Root cause and
+remediation. Verification notes are optional and limited to material caveats.
+
+The new target is 25–50 lines / 3000 chars. Saving a report over 4000 chars
+returns a shortening request while preserving the saved report and all evidence.
+Reproduction includes the PoC directly; file-based exploits keep their exact
+path, download link, and code (or a decisive excerpt for files over 60 lines).
+This removes duplicate PoC, measured-impact, affected-scope, impact, and generic
+verification sections without dropping decisive requests, responses, commands,
+or artifact links.
