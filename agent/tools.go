@@ -1805,6 +1805,20 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 
 // --- worker write tools ---
 
+func findingNameFallback(name, vulnClass, summary string) string {
+	if name = strings.TrimSpace(name); name != "" {
+		return name
+	}
+	if vulnClass = strings.TrimSpace(vulnClass); vulnClass != "" {
+		return vulnClass
+	}
+	r := []rune(strings.TrimSpace(summary))
+	if len(r) > 120 {
+		return string(r[:117]) + "..."
+	}
+	return string(r)
+}
+
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with a fact backed by a recorded operator message).", obj(map[string]any{
 		"vulnclass": str("vulnerability class"), "name": str("vulnerability name"), "severity": str("critical|high|medium|low"), "summary": str("ONE plain-English sentence a busy human reader understands: what an attacker can do + where (the endpoint) + the impact. Target ≤200 characters. NO code, payloads, commands, file paths, sink analysis, or proof details — those belong in evidence. Good: 'Anyone can log in as admin without a password by injecting SQL into the login email field.' Bad: 'SINK (main.js): bypassSecurityTrustHtml(t)… LIVE PROOF: …'"),
@@ -1864,6 +1878,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		// The list must never render a blank title. Prefer the worker-supplied
+		// name, then the class, then a bounded digest; the reporter can replace it
+		// with the report's H1 after reading the evidence.
+		a.Name = findingNameFallback(a.Name, a.VulnClass, a.Summary)
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a

@@ -485,6 +485,29 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 		})
 }
 
+func findingReportTitle(report string) string {
+	for _, line := range strings.Split(report, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "# ") {
+			continue
+		}
+		title := strings.TrimSpace(strings.TrimPrefix(line, "# "))
+		// Remove the template's severity prefix while retaining class and asset.
+		if before, after, ok := strings.Cut(title, ":"); ok {
+			switch strings.ToLower(strings.TrimSpace(before)) {
+			case "critical", "high", "medium", "low", "info", "informational":
+				title = strings.TrimSpace(after)
+			}
+		}
+		r := []rune(title)
+		if len(r) > 160 {
+			return string(r[:157]) + "..."
+		}
+		return title
+	}
+	return ""
+}
+
 // toolUpdateFindingReport writes/overwrites a finding's detailed Markdown report.
 // finding_id is the id report_finding returned ("finding recorded: <id>", the
 // finding node id). The write is keyed by node_id, so ownership comes from the
@@ -493,7 +516,7 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 // caller task fails closed.
 func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 	return wrTool("update_finding_report",
-		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations. Keep it concise (target ≤6000 chars; over 9000 is flagged for shortening). Also pass summary — one plain-English sentence for the findings list — once you have read the full evidence.",
+		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations. Keep it concise (target ≤4500 chars; over 6000 is flagged for shortening). Also pass summary — one plain-English sentence for the findings list — once you have read the full evidence.",
 		objSchema(map[string]any{
 			"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
 			"report":           strParam("full report text, Markdown format"),
@@ -569,11 +592,22 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 					msg += "\nlist summary updated"
 				}
 			}
+			// Older workers could omit the optional name. Backfill it from the
+			// reporter's evidence-informed H1 rather than leaving a blank list row.
+			if strings.TrimSpace(finding.Name) == "" {
+				if title := findingReportTitle(a.Report); title != "" {
+					if _, err := s.m.pg.SetFindingName(findingID, title); err != nil {
+						msg += "\nwarning: title write-back failed: " + err.Error()
+					} else {
+						msg += "\nlist title updated"
+					}
+				}
+			}
 			// Concise-report soft enforcement: the reporter is an agent loop, so an
-			// over-length notice usually triggers a shorten-and-resave round. The
-			// report stays saved — this never discards content.
-			if len(a.Report) > 9000 {
-				msg += fmt.Sprintf("\nwarning: the report is %d chars — the concise target is ≤6000 (~120 lines). Shorten it (decisive evidence only, no content repeated between sections) and call update_finding_report again with the same evidence_version you read.", len(a.Report))
+			// over-length notice triggers a shorten-and-resave round. The report stays
+			// saved — this never discards evidence or content.
+			if len(a.Report) > 6000 {
+				msg += fmt.Sprintf("\nREVISION REQUIRED: the report is %d chars — target ≤4500 and never exceed 6000. Preserve the evidence, remove repetition and operational narration, then call update_finding_report again with the same evidence_version you read.", len(a.Report))
 			}
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
@@ -944,7 +978,7 @@ func (s *Server) reseedWorkerPrompt() {
 // versions stay in history, and users who customized can recover from the version record. settings flag guard → done
 // only once. Fresh DBs need nothing. Structurally identical to reseedGoalsPrompt.
 func (s *Server) reseedReporterPrompt() {
-	const flag = "reporter_prompt_bluf_v3"
+	const flag = "reporter_prompt_concise_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
