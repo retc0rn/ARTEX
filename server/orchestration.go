@@ -493,13 +493,14 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 // caller task fails closed.
 func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 	return wrTool("update_finding_report",
-		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations.",
+		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations. Keep it concise (target ≤6000 chars; over 9000 is flagged for shortening). Also pass summary — one plain-English sentence for the findings list — once you have read the full evidence.",
 		objSchema(map[string]any{
 			"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
 			"report":           strParam("full report text, Markdown format"),
 			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
 			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
 			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
+			"summary":          strParam("optional: ONE plain-English sentence (≤240 chars) replacing the finding's list summary — what an attacker can do + where + impact, for a human reader. No code, payloads, paths or proof details. Write it after reading the full evidence; it is what the findings list shows."),
 		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -508,6 +509,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				Report          string          `json:"report"`
 				PoELevel        *int            `json:"poe_level"`
 				EvidenceQuotes  []string        `json:"evidence_quotes"`
+				Summary         string          `json:"summary"`
 			}
 			_ = json.Unmarshal(in, &a)
 			nodeID := parseProfileID(a.FindingID) // reuses the "number or numeric string" parser
@@ -557,6 +559,22 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
+			// Optional human digest: the report writer, having read the full evidence,
+			// replaces the worker's often-technical summary with one plain sentence —
+			// this is what the findings list and detail-page digest show.
+			if digest := strings.TrimSpace(a.Summary); digest != "" {
+				if n, err := s.m.pg.SetFindingSummary(findingID, digest); err != nil {
+					msg += "\nwarning: summary write-back failed: " + err.Error()
+				} else if n > 0 {
+					msg += "\nlist summary updated"
+				}
+			}
+			// Concise-report soft enforcement: the reporter is an agent loop, so an
+			// over-length notice usually triggers a shorten-and-resave round. The
+			// report stays saved — this never discards content.
+			if len(a.Report) > 9000 {
+				msg += fmt.Sprintf("\nwarning: the report is %d chars — the concise target is ≤6000 (~120 lines). Shorten it (decisive evidence only, no content repeated between sections) and call update_finding_report again with the same evidence_version you read.", len(a.Report))
+			}
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
 			} else {
@@ -722,7 +740,7 @@ WHERE key='add_task_scope' AND system AND description=$2`, seed.Desc, oldTaskSco
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v8_spawn_task_company_ids"
+	const flag = "tool_schema_refresh_v9_finding_summary_contract"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -740,7 +758,8 @@ func (s *Server) refreshBuiltinToolSchemas() {
 	//     SeedTool is first-insert-only, so schemas already seeded in old DBs would otherwise miss this new param.
 	//   - list_facts: now paginated with new limit/before/q params; the empty schema already seeded in old DBs would otherwise
 	//     show "no parameters" on the tools page, and the model would never see those param descriptions.
-	refreshBuiltin := map[string]bool{"goal_met": true, "insert_assets": true, "list_facts": true}
+	//   - report_finding: the summary param gains the plain-English one-sentence contract (was a bare "finding summary").
+	refreshBuiltin := map[string]bool{"goal_met": true, "insert_assets": true, "list_facts": true, "report_finding": true}
 	for _, sd := range agent.BuiltinToolSeeds() {
 		if !refreshBuiltin[sd.Key] {
 			continue
@@ -925,7 +944,7 @@ func (s *Server) reseedWorkerPrompt() {
 // versions stay in history, and users who customized can recover from the version record. settings flag guard → done
 // only once. Fresh DBs need nothing. Structurally identical to reseedGoalsPrompt.
 func (s *Server) reseedReporterPrompt() {
-	const flag = "reporter_prompt_bluf_v2"
+	const flag = "reporter_prompt_bluf_v3"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
