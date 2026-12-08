@@ -379,17 +379,22 @@ func (r *SSHRunner) remoteCommand(dir string, env map[string]string, argv []stri
 		}
 		b.WriteByte(' ')
 	}
-	inner := `echo $$; exec "$@"`
-	b.WriteString("if command -v setsid >/dev/null 2>&1; then setsid sh -c ")
+	// Avoid an outer if/then entirely: some SSH login-shell setups reject it
+	// before the explicit sh wrapper runs. &&/|| gives us the same setsid
+	// fallback in every POSIX shell without that parser dependency.
+	inner := `echo $$; command -v setsid >/dev/null 2>&1 && exec setsid "$@" || exec "$@"`
+	b.WriteString("sh -c ")
 	b.WriteString(quoteArgv([]string{inner}))
 	b.WriteString(" -- ")
 	b.WriteString(quoteArgv(argv))
-	b.WriteString("; else sh -c ")
-	b.WriteString(quoteArgv([]string{inner}))
-	b.WriteString(" -- ")
-	b.WriteString(quoteArgv(argv))
-	b.WriteString("; fi")
 	return b.String()
+}
+
+// sessionCommand explicitly runs the wrapper under POSIX sh. OpenSSH normally
+// uses the account's login shell; some zsh configurations reject the inline
+// if/then wrapper before our inner sh is reached.
+func sessionCommand(command string) string {
+	return "sh -c " + quoteArgv([]string{command})
 }
 
 // profileEnv merges the request env (already FilterPanelEnv'd) with the
@@ -568,7 +573,7 @@ func (r *SSHRunner) Exec(ctx context.Context, taskID string, req ExecRequest) (E
 	lsOut := &pidLineWriter{dst: stdout, onPID: ls.setPID}
 	sess.Stdout = lsOut
 	sess.Stderr = stderr
-	if err := sess.Start(cmd); err != nil {
+	if err := sess.Start(sessionCommand(cmd)); err != nil {
 		sess.Close()
 		return resp, fmt.Errorf("ssh exec start: %w", err)
 	}

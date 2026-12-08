@@ -52,11 +52,15 @@ func TestRemoteCommandShape(t *testing.T) {
 	cmd := r.remoteCommand("/srv/tasks/9", map[string]string{"FOO": "b'ar"}, []string{"hashcat", "-m", "0", "hashes.txt"})
 	for _, want := range []string{
 		"mkdir -p '/srv/tasks/9'", "cd '/srv/tasks/9'",
-		`env FOO='b'\''ar'`, "setsid sh -c", `exec "$@"`, `-- 'hashcat' '-m' '0' 'hashes.txt'`,
+		`env FOO='b'\''ar'`, `command -v setsid`, `exec setsid "$@" || exec "$@"`, `-- 'hashcat' '-m' '0' 'hashes.txt'`,
 	} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("remoteCommand missing %q:\n%s", want, cmd)
 		}
+	}
+	session := sessionCommand(cmd)
+	if !strings.HasPrefix(session, "sh -c '") || !strings.Contains(session, "command -v setsid") || strings.Contains(session, "then") {
+		t.Fatalf("session command must isolate a conditional-free wrapper from the login shell:\n%s", session)
 	}
 }
 
