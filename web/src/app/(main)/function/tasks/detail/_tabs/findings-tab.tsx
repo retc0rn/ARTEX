@@ -7,23 +7,22 @@ import Link from "next/link";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { StatusBadge } from "@/components/status-badge";
 import { EvidenceView } from "@/components/evidence-view";
+import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { compareFindings, type FindingSortField } from "@/lib/finding-sort";
 import { setVisibleInterval } from "@/lib/polling";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type FindingSortField = "time";
-
-const FINDING_SORT_FIELDS: readonly FindingSortField[] = ["time"];
-const FINDING_SORT_PREFERENCE_KEY = "artex_task_findings_sort";
+const FINDING_SORT_FIELDS: readonly FindingSortField[] = ["severity", "time"];
+const FINDING_SORT_PREFERENCE_KEY = "artex_task_findings_sort_v2";
 
 function findingLabel(finding: Finding): string {
   if (finding.name?.trim()) return finding.name;
@@ -143,7 +142,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     FINDING_SORT_PREFERENCE_KEY,
     FINDING_SORT_FIELDS,
-    "time",
+    "severity",
     "desc",
   );
 
@@ -180,41 +179,58 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     }
   }, []);
 
+  const changeSort = (field: FindingSortField) => {
+    setSortPreference((current) => ({
+      field,
+      direction: current.field === field && current.direction === "desc" ? "asc" : "desc",
+    }));
+  };
+
   const items = findings
     .filter((f) => f.task_id === taskId || f.inherited)
-    .sort((a, b) => {
-      const compared = Date.parse(a.ts) - Date.parse(b.ts);
-      if (compared !== 0) return sortPreference.direction === "asc" ? compared : -compared;
-      return b.id.localeCompare(a.id, undefined, { numeric: true });
-    });
+    .sort((a, b) => compareFindings(a, b, sortPreference.field, sortPreference.direction));
 
   return (
     <Card className="overflow-hidden py-0">
       <CardContent className="px-0">
         <div className="flex items-center border-b px-4 py-2 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1">{t("Vulnerabilities")}</span>
-          <button
-            type="button"
-            className="inline-flex items-center gap-1 outline-none focus-visible:underline"
-            aria-label={
-              sortPreference.direction === "asc"
-                ? t("Discovery time currently ascending, click to toggle sort direction")
-                : t("Discovery time currently descending, click to toggle sort direction")
-            }
-            onClick={() =>
-              setSortPreference((current) => ({
-                field: "time",
-                direction: current.direction === "asc" ? "desc" : "asc",
-              }))
-            }
-          >
-            <span>{t("Discovery time")}</span>
-            {sortPreference.direction === "asc" ? (
-              <ArrowUpIcon className="size-3.5" />
-            ) : (
-              <ArrowDownIcon className="size-3.5" />
-            )}
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              className={cn(
+                "inline-flex items-center gap-1 outline-none focus-visible:underline",
+                sortPreference.field === "severity" && "text-foreground",
+              )}
+              aria-pressed={sortPreference.field === "severity"}
+              onClick={() => changeSort("severity")}
+            >
+              <span>{t("Severity")}</span>
+              {sortPreference.field === "severity" &&
+                (sortPreference.direction === "asc" ? (
+                  <ArrowUpIcon className="size-3.5" />
+                ) : (
+                  <ArrowDownIcon className="size-3.5" />
+                ))}
+            </button>
+            <button
+              type="button"
+              className={cn(
+                "inline-flex items-center gap-1 outline-none focus-visible:underline",
+                sortPreference.field === "time" && "text-foreground",
+              )}
+              aria-pressed={sortPreference.field === "time"}
+              onClick={() => changeSort("time")}
+            >
+              <span>{t("Discovery time")}</span>
+              {sortPreference.field === "time" &&
+                (sortPreference.direction === "asc" ? (
+                  <ArrowUpIcon className="size-3.5" />
+                ) : (
+                  <ArrowDownIcon className="size-3.5" />
+                ))}
+            </button>
+          </div>
         </div>
         {items.map((f) => (
           <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />
