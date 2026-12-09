@@ -39,6 +39,7 @@ import { setVisibleInterval } from "@/lib/polling";
 import type { LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { AgentModelAssignments } from "./_components/agent-model-assignments";
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
 import { initialLLMPageState, llmPageReducer } from "./_state/llm-page.reducer";
 import {
@@ -1038,7 +1039,7 @@ function ProfileSheet({
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function LLMPage() {
-  const [tab, setTab] = useQueryState("tab", "profiles", ["profiles", "retry"]);
+  const [tab, setTab] = useQueryState("tab", "profiles", ["profiles", "agents", "retry"]);
   const [state, dispatch] = React.useReducer(llmPageReducer, initialLLMPageState);
   const { profiles, pool } = state.data;
   const { poolOpen } = state;
@@ -1131,6 +1132,7 @@ export default function LLMPage() {
       <Tabs value={tab} onValueChange={setTab} className="flex-1">
         <TabsList>
           <TabsTrigger value="profiles">{t("Model profiles")}</TabsTrigger>
+          <TabsTrigger value="agents">{t("Agent models")}</TabsTrigger>
           <TabsTrigger value="retry">{t("Retry & backoff")}</TabsTrigger>
         </TabsList>
 
@@ -1234,6 +1236,10 @@ export default function LLMPage() {
               </div>
             )}
           </div>
+        </TabsContent>
+
+        <TabsContent value="agents" className="mt-4">
+          <AgentModelAssignments profiles={profiles} />
         </TabsContent>
 
         <TabsContent value="retry" className="mt-4">
